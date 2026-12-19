@@ -92,6 +92,7 @@ RSpec.describe TumblrClient do
 
       result = client.likes(page_params)
       expect(result.has_posts?).to be false
+      expect(result.next_before).to be_nil
     end
   end
 
@@ -110,6 +111,13 @@ RSpec.describe TumblrClient do
       expect(tumblr_double).to receive(:unlike).with('123', 'abc').and_return({})
 
       client.unlike(post)
+    end
+
+    it 'raises when the API returns an error' do
+      post = Post.from_hash(post_hash)
+      allow(tumblr_double).to receive(:unlike).and_return({'status' => 401, 'msg' => 'Unauthorized'})
+
+      expect { client.unlike(post) }.to raise_error(/unliking post 123.*401 Unauthorized/)
     end
   end
 

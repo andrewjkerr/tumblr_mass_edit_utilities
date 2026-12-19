@@ -14,6 +14,11 @@ RSpec.describe Post do
   end
 
   describe '.from_hash' do
+    it 'reads liked_timestamp when present' do
+      expect(Post.from_hash(post_hash.merge('liked_timestamp' => 1704067200)).liked_timestamp).to eq(1704067200)
+      expect(Post.from_hash(post_hash).liked_timestamp).to be_nil
+    end
+
     it 'builds a Post from an API response hash' do
       post = Post.from_hash(post_hash)
       expect(post.id).to eq('123456')

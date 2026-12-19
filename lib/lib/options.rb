@@ -11,6 +11,7 @@ class Options < T::Struct
   prop :beginning_timestamp, T.nilable(Integer)
   prop :config_file, String, default: Config::DEFAULT_CONFIG_FILE_PATH
   prop :verbose, T::Boolean, default: false
+  prop :dry_run, T::Boolean, default: false
   prop :tag, T.nilable(String)
   prop :command, Command::Command # this is required for execution
 
@@ -44,6 +45,8 @@ class Options < T::Struct
       opts.on('-tTAG', '--tag=TAG', 'The tag of the posts to turn private') do |t|
         options.tag = t
       end
+
+      opts.on('--dry_run', 'Print what would be changed without changing anything (ClearLikes only)') { options.dry_run = true }
 
       opts.on('-v', '--verbose', 'Print debug-y information') { options.verbose = true }
 

@@ -31,21 +31,16 @@ RSpec.describe Command::Base::IterateThroughLikes do
     }.merge(overrides)
   end
 
-  # TumblrClient#likes calls nil.to_i on a missing 'before' value, producing 0.
-  # Since has_next_page? checks !next_before.nil?, 0 is treated as "has next page".
-  # Production handles this by making one extra fetch that returns empty liked_posts.
-  # Tests must do the same: always end with an empty-liked_posts response.
-  def empty_likes_response
-    {'liked_posts' => []}
+  def likes_page(posts, next_before = nil)
+    response = {'liked_posts' => posts}
+    response['_links'] = {'next' => {'query_params' => {'before' => next_before.to_s}}} if next_before
+    response
   end
 
   describe '#call' do
     it 'yields each liked post to the block' do
-      post1 = make_post('id_string' => '1')
-      post2 = make_post('id_string' => '2')
       allow(tumblr_api_double).to receive(:likes).and_return(
-        {'liked_posts' => [post1, post2]},
-        empty_likes_response,
+        likes_page([make_post('id_string' => '1'), make_post('id_string' => '2')]),
       )
 
       yielded_ids = []
@@ -60,33 +55,50 @@ RSpec.describe Command::Base::IterateThroughLikes do
       Command::Base::IterateThroughLikes.new.call(options, config, client) { }
     end
 
-    it 'paginates using offset' do
-      post1 = make_post('id_string' => '1')
-      post2 = make_post('id_string' => '2')
-
-      allow(tumblr_api_double).to receive(:likes).and_return(
-        {'liked_posts' => [post1], '_links' => {'next' => {'query_params' => {'before' => '999'}}}},
-        {'liked_posts' => [post2]},
-        empty_likes_response,
+    it 'paginates using the before cursor, not offset' do
+      expect(tumblr_api_double).to receive(:likes).with(hash_excluding(:offset)).exactly(3).times.and_return(
+        likes_page([make_post('id_string' => '1')], 999),
+        likes_page([make_post('id_string' => '2')], 500),
+        likes_page([make_post('id_string' => '3')]),
       )
 
       yielded_ids = []
       Command::Base::IterateThroughLikes.new.call(options, config, client) { |p| yielded_ids << p.id }
-      expect(yielded_ids).to eq(['1', '2'])
+      expect(yielded_ids).to eq(['1', '2', '3'])
     end
 
-    it 'skips posts after beginning_timestamp when set' do
-      options_with_ts = Options.new(
-        command: Command::Command::ClearLikes,
-        beginning_timestamp: Date.parse('2024-01-01').to_time.to_i,
+    it 'requests the cursor from the previous page' do
+      expect(tumblr_api_double).to receive(:likes).with({limit: 20}).ordered.and_return(
+        likes_page([make_post('id_string' => '1')], 999),
+      )
+      expect(tumblr_api_double).to receive(:likes).with(hash_including(before: 999)).ordered.and_return(
+        likes_page([]),
       )
 
-      future_post = make_post('date' => '2024-06-01 00:00:00 GMT')
-      past_post = make_post('id_string' => '2', 'date' => '2023-01-01 00:00:00 GMT')
+      Command::Base::IterateThroughLikes.new.call(options, config, client) { }
+    end
 
-      allow(tumblr_api_double).to receive(:likes).and_return(
-        {'liked_posts' => [future_post, past_post]},
-        empty_likes_response,
+    it 'stops if the cursor does not advance' do
+      expect(tumblr_api_double).to receive(:likes).twice.and_return(
+        likes_page([make_post('id_string' => '1')], 999),
+        likes_page([make_post('id_string' => '1')], 999),
+      )
+
+      yielded_ids = []
+      Command::Base::IterateThroughLikes.new.call(options, config, client) { |p| yielded_ids << p.id }
+      expect(yielded_ids).to eq(['1', '1'])
+    end
+
+    it 'starts the query at beginning_timestamp and skips likes made after it' do
+      cutoff = Date.parse('2024-01-01').to_time.to_i
+      options_with_ts = Options.new(command: Command::Command::ClearLikes, beginning_timestamp: cutoff)
+
+      expect(tumblr_api_double).to receive(:likes).with(hash_including(before: cutoff)).once.and_return(
+        likes_page([
+          make_post('id_string' => '1', 'liked_timestamp' => cutoff + 100),
+          make_post('id_string' => '2', 'liked_timestamp' => cutoff - 100),
+          make_post('id_string' => '3'),
+        ]),
       )
 
       yielded_ids = []
@@ -98,26 +110,25 @@ RSpec.describe Command::Base::IterateThroughLikes do
   describe '#should_skip_post?' do
     subject { Command::Base::IterateThroughLikes.new }
 
-    let(:post) { Post.from_hash(make_post('date' => '2024-06-01 00:00:00 GMT')) }
+    let(:cutoff) { Date.parse('2024-01-01').to_time.to_i }
+    let(:options_with_ts) { Options.new(command: Command::Command::ClearLikes, beginning_timestamp: cutoff) }
 
     it 'returns false when beginning_timestamp is not set' do
-      expect(subject.should_skip_post?(options, post)).to be false
+      expect(subject.should_skip_post?(options, Post.from_hash(make_post))).to be false
     end
 
-    it 'returns true for a post dated after beginning_timestamp' do
-      options_with_ts = Options.new(
-        command: Command::Command::ClearLikes,
-        beginning_timestamp: Date.parse('2024-01-01').to_time.to_i,
-      )
+    it 'returns true for a like made after beginning_timestamp' do
+      post = Post.from_hash(make_post('liked_timestamp' => cutoff + 1))
       expect(subject.should_skip_post?(options_with_ts, post)).to be true
     end
 
-    it 'returns false for a post dated before beginning_timestamp' do
-      options_with_ts = Options.new(
-        command: Command::Command::ClearLikes,
-        beginning_timestamp: Date.parse('2025-01-01').to_time.to_i,
-      )
+    it 'returns false for a like made before beginning_timestamp, whatever the post date' do
+      post = Post.from_hash(make_post('date' => '2030-01-01 00:00:00 GMT', 'liked_timestamp' => cutoff - 1))
       expect(subject.should_skip_post?(options_with_ts, post)).to be false
+    end
+
+    it 'skips when the like time is unknown' do
+      expect(subject.should_skip_post?(options_with_ts, Post.from_hash(make_post))).to be true
     end
   end
 end

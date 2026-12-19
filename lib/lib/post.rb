@@ -17,6 +17,8 @@ class Post < T::Struct
   const :state, State
   const :is_pinned, T::Boolean
   const :date, String
+  # Only present on posts returned from the likes endpoint: when the post was liked.
+  const :liked_timestamp, T.nilable(Integer), default: nil
 
   sig {params(posts: T::Array[T::Hash[String, T.untyped]]).returns(T::Array[Post])}
   def self.from_response_posts_array(posts)
@@ -32,6 +34,7 @@ class Post < T::Struct
       state: State.deserialize(post.dig('state')),
       is_pinned: post.dig('is_pinned') || false,
       date: post.dig('date'),
+      liked_timestamp: post.dig('liked_timestamp')&.to_i,
     )
   end
 end

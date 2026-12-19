@@ -49,9 +49,10 @@ class TumblrClient
     response = make_request do
       @client.likes(next_page_params.serialize.transform_keys(&:to_sym))
     end
+    raise_if_error!(response, 'fetching likes')
 
     posts = Post.from_response_posts_array(response.dig('liked_posts') || T.let([], T::Array[Post]))
-    next_before = response.dig('_links', 'next', 'query_params', 'before').to_i
+    next_before = response.dig('_links', 'next', 'query_params', 'before')&.to_i
 
     return Response::Posts.new(
       posts: posts,
@@ -76,7 +77,8 @@ class TumblrClient
     params(post: Post).void
   end
   def unlike(post)
-    make_request {@client.unlike(post.id, post.reblog_key)}
+    response = make_request {@client.unlike(post.id, post.reblog_key)}
+    raise_if_error!(response, "unliking post #{post.id}")
   end
 
   sig {void}
@@ -92,6 +94,15 @@ class TumblrClient
   end
 
   private
+    # make_request hands back an error as a plain hash ({"status" => ..., "message" => ...}) once
+    # it gives up retrying. Treat that as a failure instead of carrying on as if it succeeded.
+    sig {params(response: T::Hash[String, T.untyped], action: String).void}
+    def raise_if_error!(response, action)
+      return unless response.key?('status') && response.key?('message')
+
+      raise "Tumblr API error while #{action}: #{response['status']} #{response['message']}"
+    end
+
     sig {params(block: Proc).returns(T::Hash[String, T.untyped])}
     def make_request(&block)
       response = Response.from_response_hash(block.call)

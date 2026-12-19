@@ -7,6 +7,7 @@ class Response
     extend T::Sig
 
     const :next_before, T.nilable(Integer)
+    const :next_after, T.nilable(Integer)
     const :next_page_number, T.nilable(String)
     const :posts, T::Array[Post]
 
@@ -17,7 +18,7 @@ class Response
 
     sig {returns(T::Boolean)}
     def has_next_page?
-      !self.next_page_number.nil? || !self.next_before.nil?
+      !self.next_page_number.nil? || !self.next_before.nil? || !self.next_after.nil?
     end
   end
 

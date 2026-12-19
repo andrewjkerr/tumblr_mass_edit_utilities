@@ -87,6 +87,17 @@ RSpec.describe TumblrClient do
       expect(result.next_before).to eq(1704067200)
     end
 
+    it 'reads the after cursor from the next link' do
+      allow(tumblr_double).to receive(:likes).and_return({
+        'liked_posts' => [post_hash],
+        '_links' => {'next' => {'query_params' => {'after' => '1744484458'}}},
+      })
+
+      result = client.likes(page_params)
+      expect(result.next_after).to eq(1744484458)
+      expect(result.has_next_page?).to be true
+    end
+
     it 'returns an empty posts response when there are no likes' do
       allow(tumblr_double).to receive(:likes).and_return({'liked_posts' => []})
 

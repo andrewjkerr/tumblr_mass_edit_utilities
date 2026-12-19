@@ -53,10 +53,12 @@ class TumblrClient
 
     posts = Post.from_response_posts_array(response.dig('liked_posts') || T.let([], T::Array[Post]))
     next_before = response.dig('_links', 'next', 'query_params', 'before')&.to_i
+    next_after = response.dig('_links', 'next', 'query_params', 'after')&.to_i
 
     return Response::Posts.new(
       posts: posts,
       next_before: next_before,
+      next_after: next_after,
     )
   end
 

@@ -110,20 +110,30 @@ class TumblrClient
       response = Response.from_response_hash(block.call)
       return response unless response.is_a?(Response::Error)
 
-      unless is_rate_limited?(response)
-        puts "Funky error: #{response.serialize}"
-        return response.serialize
+      if is_unauthorized?(response)
+        # This credential has been rejected, so there's no point waiting: go straight to the next one.
+        puts 'Credentials rejected (401). Trying a new client...' if @options.verbose
+      else
+        unless is_rate_limited?(response)
+          puts "Funky error: #{response.serialize}"
+          return response.serialize
+        end
+
+        # Sleep once to give a potential IP-based rate limit time to clear
+        puts 'Potentially IP rate limited. Sleeping for 60 seconds...' if @options.verbose
+        sleep(60)
+        response = Response.from_response_hash(block.call)
+        return response unless response.is_a?(Response::Error)
       end
 
-      # Sleep once to give a potential IP-based rate limit time to clear
-      puts 'Potentially IP rate limited. Sleeping for 60 seconds...' if @options.verbose
-      sleep(60)
-      response = Response.from_response_hash(block.call)
-      return response unless response.is_a?(Response::Error)
-
-      # If still rate limited after the sleep, rotate through remaining credentials
-      while is_rate_limited?(response)
-        puts 'Potentially API key rate limited. Trying a new client...' if @options.verbose
+      # If still rate limited (or rejected), rotate through the remaining credentials. A credential
+      # that has been rejected is skipped; we only give up once we run out of credentials.
+      while is_rate_limited?(response) || is_unauthorized?(response)
+        if is_unauthorized?(response)
+          puts 'Credentials rejected (401). Trying a new client...' if @options.verbose
+        else
+          puts 'Potentially API key rate limited. Trying a new client...' if @options.verbose
+        end
         client_from_next_creds!
         loop_response = Response.from_response_hash(block.call)
         return loop_response unless loop_response.is_a?(Response::Error)
@@ -132,6 +142,11 @@ class TumblrClient
 
       puts "Funky error: #{response.serialize}"
       response.serialize
+    end
+
+    sig {params(response: Response::Error).returns(T::Boolean)}
+    def is_unauthorized?(response)
+      response.status === 401
     end
 
     sig {params(response: Response::Error).returns(T::Boolean)}

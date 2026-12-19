@@ -126,9 +126,9 @@ RSpec.describe TumblrClient do
 
     it 'raises when the API returns an error' do
       post = Post.from_hash(post_hash)
-      allow(tumblr_double).to receive(:unlike).and_return({'status' => 401, 'msg' => 'Unauthorized'})
+      allow(tumblr_double).to receive(:unlike).and_return({'status' => 500, 'msg' => 'Internal Server Error'})
 
-      expect { client.unlike(post) }.to raise_error(/unliking post 123.*401 Unauthorized/)
+      expect { client.unlike(post) }.to raise_error(/unliking post 123.*500 Internal Server Error/)
     end
   end
 
@@ -180,6 +180,54 @@ RSpec.describe TumblrClient do
 
       result = rotating_client.posts('example.tumblr.com', page_params)
       expect(result.posts.length).to eq(1)
+    end
+
+    context 'when a credential is rejected with a 401' do
+      let(:unauthorized_response) { {'status' => 401, 'msg' => 'Unauthorized'} }
+      let(:third_credential) do
+        TumblrApiCredential.new(consumer_key: 'key3', consumer_secret: 'secret3', oauth_token: 'token3', oauth_token_secret: 'token_secret3')
+      end
+      let(:third_tumblr_double) do
+        Tumblr::Client.new(consumer_key: 'k3', consumer_secret: 's3', oauth_token: 't3', oauth_token_secret: 'ts3')
+      end
+
+      before do
+        allow(TumblrClient).to receive(:client_from_tumblr_api_credential)
+          .and_return(tumblr_double, second_tumblr_double, third_tumblr_double)
+      end
+
+      it 'skips a rejected credential while rotating after a rate limit' do
+        rotating_client = TumblrClient.new([credential, second_credential, third_credential], options)
+        allow(rotating_client).to receive(:sleep)
+
+        allow(tumblr_double).to receive(:posts).and_return(rate_limit_response, rate_limit_response)
+        allow(second_tumblr_double).to receive(:posts).and_return(unauthorized_response)
+        allow(third_tumblr_double).to receive(:posts).and_return({'posts' => [post_hash]})
+
+        result = rotating_client.posts('example.tumblr.com', page_params)
+        expect(result.posts.length).to eq(1)
+      end
+
+      it 'moves on immediately, without sleeping, when the current credential is rejected' do
+        rotating_client = TumblrClient.new([credential, second_credential], options)
+        expect(rotating_client).not_to receive(:sleep)
+
+        allow(tumblr_double).to receive(:posts).and_return(unauthorized_response)
+        allow(second_tumblr_double).to receive(:posts).and_return({'posts' => [post_hash]})
+
+        result = rotating_client.posts('example.tumblr.com', page_params)
+        expect(result.posts.length).to eq(1)
+      end
+
+      it 'raises once every credential has been rejected' do
+        rotating_client = TumblrClient.new([credential, second_credential], options)
+
+        allow(tumblr_double).to receive(:posts).and_return(unauthorized_response)
+        allow(second_tumblr_double).to receive(:posts).and_return(unauthorized_response)
+
+        expect { rotating_client.posts('example.tumblr.com', page_params) }
+          .to raise_error(RuntimeError, 'No more Tumblr API credentials to use')
+      end
     end
   end
 end

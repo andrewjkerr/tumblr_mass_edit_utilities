@@ -1,5 +1,5 @@
 source 'https://rubygems.org'
-ruby '4.0.4'
+ruby '>= 4.0.4', '< 4.1'
 
 gem 'faraday', '~> 2.14'
 gem 'simple_oauth', '~> 0.4'

@@ -1,3 +1,6 @@
+// Each test file compiles this module separately and uses only some of the helpers.
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use tumblr_site::config::Config;
@@ -12,7 +15,7 @@ pub fn test_config() -> Config {
         ("TUMBLR_CLIENT_ID", "id"),
         ("TUMBLR_CLIENT_SECRET", "secret"),
         ("TOKEN_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
-        ("SESSION_SECRET", "a-long-enough-session-secret"),
+        ("SESSION_SECRET", "a-long-enough-session-secret-0123456789"),
         ("ALLOWED_TUMBLR_NAMES", "alice"),
     ]
     .into_iter()
@@ -31,7 +34,6 @@ pub fn test_state() -> AppState {
 }
 
 /// State for tests that use a real database (e.g. from `#[sqlx::test]`).
-#[allow(dead_code)]
 pub fn test_state_with_pool(pool: sqlx::PgPool) -> AppState {
     AppState {
         config: Arc::new(test_config()),

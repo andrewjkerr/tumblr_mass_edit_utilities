@@ -4,10 +4,34 @@
 use askama::Template;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use tower_sessions::Session;
+
+use crate::auth::csrf;
+use crate::auth::session::CurrentUser;
 
 #[derive(Template)]
 #[template(path = "home.html")]
 pub struct HomeTemplate;
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+pub struct DashboardTemplate {
+    pub tumblr_name: String,
+    pub csrf: String,
+}
+
+pub async fn dashboard(user: CurrentUser, session: Session) -> Response {
+    match csrf::token(&session).await {
+        Ok(csrf) => render(DashboardTemplate {
+            tumblr_name: user.tumblr_name,
+            csrf,
+        }),
+        Err(err) => {
+            tracing::error!(%err, "could not create csrf token");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
 
 pub async fn home() -> Response {
     render(HomeTemplate)

@@ -63,6 +63,15 @@ impl Config {
             invalid("TOKEN_KEY", format!("must be 32 bytes, got {}", v.len()))
         })?;
 
+        // The session cookie is signed with a key derived from this, which needs 32+ bytes.
+        let session_secret = get("SESSION_SECRET")?;
+        if session_secret.len() < 32 {
+            return Err(invalid(
+                "SESSION_SECRET",
+                format!("must be at least 32 bytes, got {}", session_secret.len()),
+            ));
+        }
+
         let allowed_tumblr_names = get("ALLOWED_TUMBLR_NAMES")?
             .split(',')
             .map(|name| name.trim().to_lowercase())
@@ -76,7 +85,7 @@ impl Config {
             tumblr_client_id: get("TUMBLR_CLIENT_ID")?.clone(),
             tumblr_client_secret: SecretString::from(get("TUMBLR_CLIENT_SECRET")?.clone()),
             token_key,
-            session_secret: SecretString::from(get("SESSION_SECRET")?.clone()),
+            session_secret: SecretString::from(session_secret.clone()),
             allowed_tumblr_names,
         })
     }
@@ -108,7 +117,7 @@ mod tests {
             ("TUMBLR_CLIENT_ID", "id"),
             ("TUMBLR_CLIENT_SECRET", "secret"),
             ("TOKEN_KEY", KEY_32),
-            ("SESSION_SECRET", "a-long-enough-session-secret"),
+            ("SESSION_SECRET", "a-long-enough-session-secret-0123456789"),
             ("ALLOWED_TUMBLR_NAMES", "Alice, bob"),
         ]
         .into_iter()
@@ -142,6 +151,19 @@ mod tests {
         assert!(matches!(
             Config::from_map(&env),
             Err(ConfigError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn from_map_errors_when_session_secret_shorter_than_32_bytes() {
+        let mut env = base_env();
+        env.insert("SESSION_SECRET".into(), "too-short".into());
+        assert!(matches!(
+            Config::from_map(&env),
+            Err(ConfigError::Invalid {
+                name: "SESSION_SECRET",
+                ..
+            })
         ));
     }
 }

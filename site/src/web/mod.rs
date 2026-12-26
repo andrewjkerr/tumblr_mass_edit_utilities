@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 use sqlx::PgPool;
 
+use crate::auth::session;
 use crate::config::Config;
 
 pub mod pages;
@@ -18,12 +19,25 @@ pub struct AppState {
     pub pool: PgPool,
 }
 
-pub fn router(state: AppState) -> Router {
+/// Every route, not yet attached to any state or middleware. Tests add their own extra routes
+/// to this before calling [`build`].
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(pages::home))
         .route("/static/htmx.min.js", get(pages::htmx_js))
         .route("/healthz", get(healthz))
-        .with_state(state)
+        .route("/dashboard", get(pages::dashboard))
+        .route("/auth/logout", post(session::logout))
+}
+
+/// Wrap routes in the session middleware and attach the shared state.
+pub fn build(routes: Router<AppState>, state: AppState) -> Router {
+    let session_layer = session::layer(&state.pool, &state.config.session_secret);
+    routes.layer(session_layer).with_state(state)
+}
+
+pub fn router(state: AppState) -> Router {
+    build(routes(), state)
 }
 
 async fn healthz() -> &'static str {

@@ -14,6 +14,9 @@ pub enum TumblrError {
     /// We couldn't reach Tumblr at all.
     #[error("network error talking to Tumblr: {0}")]
     Network(#[from] reqwest::Error),
+    /// We could not read or write the user's stored tokens (database or decryption problem).
+    #[error("could not use stored Tumblr tokens: {0}")]
+    Storage(String),
     /// Tumblr answered 2xx but the body wasn't what we expected.
     #[error("unexpected response from Tumblr: {0}")]
     Decode(String),

@@ -7,7 +7,15 @@ use serde::de::DeserializeOwned;
 
 use crate::config::Config;
 use crate::tumblr::error::TumblrError;
-use crate::tumblr::types::{BlogInfo, UserInfo};
+use std::future::Future;
+use std::sync::Arc;
+
+use sqlx::PgPool;
+use url::Url;
+
+use crate::db::connections::{self, StoredConnection};
+use crate::tumblr::oauth;
+use crate::tumblr::types::{BlogInfo, Post, PostsPage, PostsQuery, UserId, UserInfo};
 
 /// Turn an HTTP response into either the JSON we expect or a [`TumblrError`]. Every call to
 /// Tumblr goes through here, so odd answers (an HTML error page from a proxy, say) become an
@@ -56,35 +64,297 @@ struct ApiBlog {
     primary: bool,
 }
 
-/// `GET /v2/user/info`: who the token belongs to and which blogs they have.
+impl From<Envelope<UserInfoResponse>> for UserInfo {
+    fn from(envelope: Envelope<UserInfoResponse>) -> UserInfo {
+        let user = envelope.response.user;
+        UserInfo {
+            name: user.name,
+            blogs: user
+                .blogs
+                .into_iter()
+                .map(|b| BlogInfo {
+                    name: b.name,
+                    url: b.url,
+                    primary: b.primary,
+                })
+                .collect(),
+        }
+    }
+}
+
+fn api_url(cfg: &Config, path: &str) -> Result<Url, TumblrError> {
+    cfg.tumblr_api_base
+        .join(path)
+        .map_err(|e| TumblrError::Decode(e.to_string()))
+}
+
+/// `GET /v2/user/info`: who the token belongs to and which blogs they have. Used at login,
+/// before the user has any stored tokens; everything after that goes through [`HttpTumblr`].
 pub async fn fetch_user_info(
     http: &Client,
     cfg: &Config,
     access_token: &SecretString,
 ) -> Result<UserInfo, TumblrError> {
-    let url = cfg
-        .tumblr_api_base
-        .join("v2/user/info")
-        .map_err(|e| TumblrError::Decode(e.to_string()))?;
     let response = http
-        .get(url)
+        .get(api_url(cfg, "v2/user/info")?)
         .bearer_auth(access_token.expose_secret())
         .send()
         .await?;
     let parsed: Envelope<UserInfoResponse> = read_json(response).await?;
+    Ok(parsed.into())
+}
 
-    Ok(UserInfo {
-        name: parsed.response.user.name,
-        blogs: parsed
-            .response
-            .user
-            .blogs
-            .into_iter()
-            .map(|b| BlogInfo {
-                name: b.name,
-                url: b.url,
-                primary: b.primary,
+// The shape of `/v2/blog/{blog}/posts`.
+#[derive(Deserialize)]
+struct PostsResponse {
+    #[serde(default)]
+    posts: Vec<Post>,
+    #[serde(default, rename = "_links")]
+    links: Option<Links>,
+}
+
+#[derive(Deserialize)]
+struct Links {
+    next: Option<NextLink>,
+}
+
+#[derive(Deserialize)]
+struct NextLink {
+    query_params: NextParams,
+}
+
+#[derive(Deserialize)]
+struct NextParams {
+    // Usually a string, but accept a number too rather than fail on it.
+    page_number: Option<serde_json::Value>,
+}
+
+fn full_blog_name(blog: &str) -> String {
+    if blog.contains('.') {
+        blog.to_string()
+    } else {
+        format!("{blog}.tumblr.com")
+    }
+}
+
+/// Refresh a little before the token actually expires.
+const REFRESH_MARGIN: time::Duration = time::Duration::minutes(5);
+
+/// What the rest of the app needs from Tumblr. Jobs are written against this trait so tests
+/// can supply a fake. (The methods return `impl Future + Send` so the futures can be run on
+/// tokio's multi-threaded runtime.)
+pub trait TumblrApi: Send + Sync {
+    fn user_info(&self, user: UserId)
+    -> impl Future<Output = Result<UserInfo, TumblrError>> + Send;
+
+    fn posts(
+        &self,
+        user: UserId,
+        blog: &str,
+        query: &PostsQuery,
+    ) -> impl Future<Output = Result<PostsPage, TumblrError>> + Send;
+
+    fn make_private(
+        &self,
+        user: UserId,
+        blog: &str,
+        post_id: &str,
+    ) -> impl Future<Output = Result<(), TumblrError>> + Send;
+}
+
+/// The real thing: talks to Tumblr over HTTP, using (and refreshing) the user's stored tokens.
+#[derive(Clone)]
+pub struct HttpTumblr {
+    http: Client,
+    cfg: Arc<Config>,
+    pool: PgPool,
+}
+
+impl HttpTumblr {
+    pub fn new(http: Client, cfg: Arc<Config>, pool: PgPool) -> Self {
+        HttpTumblr { http, cfg, pool }
+    }
+}
+
+/// Should this stored token be replaced before use? Yes if it is about to expire, or if it is
+/// the very token Tumblr just rejected.
+fn needs_refresh(connection: &StoredConnection, rejected: Option<&SecretString>) -> bool {
+    let expiring = connection.expires_at <= time::OffsetDateTime::now_utc() + REFRESH_MARGIN;
+    let was_rejected =
+        rejected.is_some_and(|r| r.expose_secret() == connection.access_token.expose_secret());
+    expiring || was_rejected
+}
+
+fn storage_error(err: impl std::fmt::Display) -> TumblrError {
+    TumblrError::Storage(err.to_string())
+}
+
+impl HttpTumblr {
+    /// The access token to use for `user`, refreshing it first if needed. `rejected` is a token
+    /// Tumblr has just answered 401 to (if any).
+    ///
+    /// Refreshing happens while holding a database lock on the user's row, and the check is
+    /// repeated after taking the lock: if the web process and the worker both notice an
+    /// expiring token, the second one waits, then finds the first one's fresh token and does
+    /// not refresh again (which matters because Tumblr may rotate refresh tokens).
+    async fn access_token(
+        &self,
+        user: UserId,
+        rejected: Option<&SecretString>,
+    ) -> Result<SecretString, TumblrError> {
+        let key = &self.cfg.token_key;
+
+        // A cheap look first, without locking anything.
+        let current = connections::load(&self.pool, key, user)
+            .await
+            .map_err(storage_error)?
+            .ok_or(TumblrError::Unauthorized)?;
+        if current.needs_reauth {
+            return Err(TumblrError::Unauthorized);
+        }
+        if !needs_refresh(&current, rejected) {
+            return Ok(current.access_token);
+        }
+
+        let mut lock = connections::lock_for_refresh(&self.pool, key, user)
+            .await
+            .map_err(storage_error)?
+            .ok_or(TumblrError::Unauthorized)?;
+        let current = lock.connection();
+        if current.needs_reauth {
+            return Err(TumblrError::Unauthorized);
+        }
+        if !needs_refresh(current, rejected) {
+            // Someone else refreshed while we waited for the lock.
+            return Ok(SecretString::from(
+                current.access_token.expose_secret().to_string(),
+            ));
+        }
+
+        match oauth::refresh(&self.http, &self.cfg, &current.refresh_token).await {
+            Ok(tokens) => {
+                lock.save_tokens(&tokens).await.map_err(storage_error)?;
+                lock.commit().await.map_err(storage_error)?;
+                Ok(tokens.access_token)
+            }
+            // Tumblr says the refresh token itself is no good (400 invalid_grant, or 401): the
+            // user has to log in again.
+            Err(TumblrError::Unauthorized) | Err(TumblrError::Api { status: 400, .. }) => {
+                lock.mark_needs_reauth().await.map_err(storage_error)?;
+                lock.commit().await.map_err(storage_error)?;
+                Err(TumblrError::Unauthorized)
+            }
+            // Anything else (Tumblr down, network trouble) is temporary: dropping `lock` rolls
+            // back and the user stays connected.
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Send an authenticated request and decode the JSON answer. `build` makes the request
+    /// for a given token. On a 401 we refresh once and retry; a second 401 means the user must
+    /// log in again.
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        user: UserId,
+        build: impl Fn(&SecretString) -> reqwest::RequestBuilder,
+    ) -> Result<T, TumblrError> {
+        let token = self.access_token(user, None).await?;
+        match read_json(build(&token).send().await?).await {
+            Err(TumblrError::Unauthorized) => {
+                let fresh = self.access_token(user, Some(&token)).await?;
+                match read_json(build(&fresh).send().await?).await {
+                    Err(TumblrError::Unauthorized) => {
+                        connections::mark_needs_reauth(&self.pool, user)
+                            .await
+                            .map_err(storage_error)?;
+                        Err(TumblrError::Unauthorized)
+                    }
+                    other => other,
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+impl TumblrApi for HttpTumblr {
+    async fn user_info(&self, user: UserId) -> Result<UserInfo, TumblrError> {
+        let url = api_url(&self.cfg, "v2/user/info")?;
+        let parsed: Envelope<UserInfoResponse> = self
+            .request(user, |token| {
+                self.http
+                    .get(url.clone())
+                    .bearer_auth(token.expose_secret())
             })
-            .collect(),
-    })
+            .await?;
+        Ok(parsed.into())
+    }
+
+    async fn posts(
+        &self,
+        user: UserId,
+        blog: &str,
+        query: &PostsQuery,
+    ) -> Result<PostsPage, TumblrError> {
+        let url = api_url(
+            &self.cfg,
+            &format!("v2/blog/{}/posts", full_blog_name(blog)),
+        )?;
+        let mut params: Vec<(&str, String)> = vec![("limit", query.limit.to_string())];
+        if let Some(before) = query.before {
+            params.push(("before", before.to_string()));
+        }
+        if let Some(page_number) = &query.page_number {
+            params.push(("page_number", page_number.clone()));
+        }
+        if let Some(tag) = &query.tag {
+            params.push(("tag", tag.clone()));
+        }
+
+        let parsed: Envelope<PostsResponse> = self
+            .request(user, |token| {
+                self.http
+                    .get(url.clone())
+                    .query(&params)
+                    .bearer_auth(token.expose_secret())
+            })
+            .await?;
+
+        let next_page_number = parsed
+            .response
+            .links
+            .and_then(|links| links.next)
+            .and_then(|next| next.query_params.page_number)
+            .map(|value| match value {
+                serde_json::Value::String(s) => s,
+                other => other.to_string(),
+            });
+        Ok(PostsPage {
+            posts: parsed.response.posts,
+            next_page_number,
+        })
+    }
+
+    async fn make_private(
+        &self,
+        user: UserId,
+        blog: &str,
+        post_id: &str,
+    ) -> Result<(), TumblrError> {
+        // Tumblr's older "legacy" edit endpoint, which takes a simple form.
+        let url = api_url(
+            &self.cfg,
+            &format!("v2/blog/{}/post/edit", full_blog_name(blog)),
+        )?;
+        let form = [("id", post_id), ("state", "private")];
+        let _ignored: serde_json::Value = self
+            .request(user, |token| {
+                self.http
+                    .post(url.clone())
+                    .form(&form)
+                    .bearer_auth(token.expose_secret())
+            })
+            .await?;
+        Ok(())
+    }
 }

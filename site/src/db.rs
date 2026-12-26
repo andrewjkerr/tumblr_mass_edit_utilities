@@ -1,5 +1,6 @@
 //! Database setup. The query functions live in the submodules.
 
+pub mod connections;
 pub mod users;
 
 use sqlx::PgPool;

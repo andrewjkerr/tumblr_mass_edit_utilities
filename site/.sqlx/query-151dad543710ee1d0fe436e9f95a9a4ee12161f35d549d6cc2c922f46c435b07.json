@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tumblr_connections SET needs_reauth = true, updated_at = now() WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "151dad543710ee1d0fe436e9f95a9a4ee12161f35d549d6cc2c922f46c435b07"
+}

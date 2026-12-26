@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT access_token_enc, refresh_token_enc, expires_at, needs_reauth\n         FROM tumblr_connections WHERE user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "access_token_enc",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "tumblr_connections",
+            "name": "access_token_enc"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "refresh_token_enc",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "tumblr_connections",
+            "name": "refresh_token_enc"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tumblr_connections",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "needs_reauth",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "tumblr_connections",
+            "name": "needs_reauth"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "78b99949967d25ba471b26d6edf6bcc777a1870b8dc2c1d7123a66109b16de5e"
+}

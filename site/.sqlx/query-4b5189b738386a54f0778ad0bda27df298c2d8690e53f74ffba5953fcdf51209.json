@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tumblr_connections\n             (user_id, access_token_enc, refresh_token_enc, expires_at, key_version, needs_reauth)\n         VALUES ($1, $2, $3, $4, $5, false)\n         ON CONFLICT (user_id) DO UPDATE SET\n             access_token_enc = EXCLUDED.access_token_enc,\n             refresh_token_enc = EXCLUDED.refresh_token_enc,\n             expires_at = EXCLUDED.expires_at,\n             key_version = EXCLUDED.key_version,\n             needs_reauth = false,\n             updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea",
+        "Bytea",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b5189b738386a54f0778ad0bda27df298c2d8690e53f74ffba5953fcdf51209"
+}

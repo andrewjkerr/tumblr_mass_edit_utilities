@@ -1,0 +1,38 @@
+//! Server-rendered pages. Each page is a struct tied to an HTML file in `templates/`;
+//! askama checks the template against the struct when the program is compiled.
+
+use askama::Template;
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+
+#[derive(Template)]
+#[template(path = "home.html")]
+pub struct HomeTemplate;
+
+pub async fn home() -> Response {
+    render(HomeTemplate)
+}
+
+/// Turn any template into an HTTP response. If rendering fails (which means a bug in a
+/// template), return a 500 rather than crashing.
+pub fn render<T: Template>(template: T) -> Response {
+    match template.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(err) => {
+            tracing::error!(%err, "template rendering failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// htmx, served from our own server (pinned to version 2.0.4) so pages work without a CDN.
+pub async fn htmx_js() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_str!("../../static/htmx.min.js"),
+    )
+        .into_response()
+}

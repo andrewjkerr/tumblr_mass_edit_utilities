@@ -8,6 +8,8 @@ use sqlx::PgPool;
 
 use crate::config::Config;
 
+pub mod pages;
+
 /// State shared by every request handler. It is cloned for each request, so anything big
 /// lives behind an `Arc` (a cheap, reference-counted pointer).
 #[derive(Clone)]
@@ -18,6 +20,8 @@ pub struct AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(pages::home))
+        .route("/static/htmx.min.js", get(pages::htmx_js))
         .route("/healthz", get(healthz))
         .with_state(state)
 }

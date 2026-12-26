@@ -15,4 +15,13 @@
   {% if let Some(error) = v.last_error %}
   <p>Last problem: {{ error }}</p>
   {% endif %}
+  {% if v.can_pause %}
+  <form method="post" action="/jobs/{{ v.id }}/pause" style="display:inline"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Pause</button></form>
+  {% endif %}
+  {% if v.can_resume %}
+  <form method="post" action="/jobs/{{ v.id }}/resume" style="display:inline"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Resume</button></form>
+  {% endif %}
+  {% if v.can_cancel %}
+  <form method="post" action="/jobs/{{ v.id }}/cancel" style="display:inline"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Cancel job</button></form>
+  {% endif %}
 </div>

@@ -16,6 +16,7 @@ use tower_sessions::Session;
 
 use crate::auth::{allowlist, csrf, random_token, session as auth_session};
 use crate::db::{api_calls, connections, users};
+use crate::jobs::queue;
 use crate::tumblr::{client, oauth};
 use crate::web::AppState;
 use crate::web::pages::error_page;
@@ -154,6 +155,10 @@ pub async fn callback(
     {
         tracing::error!(%err, "could not save tokens");
         return server_error();
+    }
+    // They are connected again, so any job that was waiting for that can carry on.
+    if let Err(err) = queue::requeue_needs_reauth(&state.pool, user.id).await {
+        tracing::error!(%err, "could not requeue jobs after login");
     }
     if let Err(err) = auth_session::login(&session, user.id).await {
         tracing::error!(%err, "could not start session");

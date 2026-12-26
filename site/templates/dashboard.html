@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
+{% block banner %}{% include "reauth_banner.html" %}{% endblock %}
 {% block content %}
 <h1>Hello, {{ tumblr_name }}</h1>
 {% if let Some(job) = job_link %}
@@ -11,6 +12,13 @@
   <li>{{ blog }} · <a href="/blogs/{{ blog }}/privatize">Make posts private</a></li>
 {% endfor %}
 </ul>
+<h2>Delete my data</h2>
+<form method="post" action="/account/delete">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p>This removes your account, your saved Tumblr login, your jobs and the list of posts we changed. It does not undo anything already done to your posts.</p>
+  <p><label>Type your Tumblr username (<code>{{ tumblr_name }}</code>) to confirm: <input type="text" name="confirm" autocomplete="off"></label></p>
+  <button type="submit">Delete my data</button>
+</form>
 <form method="post" action="/auth/logout">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button type="submit">Log out</button>

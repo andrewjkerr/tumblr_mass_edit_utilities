@@ -15,7 +15,7 @@ use crate::auth::csrf;
 use crate::auth::session::CurrentUser;
 use crate::db::jobs::{self, Job, JobKind, JobStatus};
 use crate::db::users::{self, Blog};
-use crate::db::{api_calls, changed_items};
+use crate::db::{api_calls, changed_items, connections};
 use crate::jobs::privatize::{PrivatizeParams, estimate};
 use crate::jobs::queue::{self, EnqueueResult};
 use crate::tumblr::client::{HttpTumblr, TumblrApi};
@@ -62,12 +62,19 @@ pub struct JobView {
     pub last_error: Option<String>,
     /// Still in progress, so the page keeps polling.
     pub active: bool,
+    pub can_pause: bool,
+    pub can_resume: bool,
+    pub can_cancel: bool,
+    /// For the buttons' forms.
+    pub csrf: String,
 }
 
 #[derive(Template)]
 #[template(path = "job.html")]
 pub struct JobTemplate {
     pub v: JobView,
+    /// The user's Tumblr connection needs renewing (shows the banner at the top).
+    pub needs_reauth: bool,
 }
 
 #[derive(Template)]
@@ -84,6 +91,7 @@ pub struct PrivatizeTemplate {
     pub total_posts: Option<i64>,
     pub estimate_text: Option<String>,
     pub active_job: Option<Uuid>,
+    pub needs_reauth: bool,
 }
 
 /// The page before starting: what will happen, a rough time estimate, and the confirm form.
@@ -132,6 +140,7 @@ pub async fn privatize_form(
         total_posts,
         estimate_text,
         active_job,
+        needs_reauth: reauth_needed(&state, &user).await,
     })
 }
 
@@ -196,7 +205,12 @@ pub async fn create(
 }
 
 /// Load the job and build what the pages show. `None` if it is not this user's job.
-async fn job_view(state: &AppState, user: &CurrentUser, id: Uuid) -> Result<JobView, Response> {
+async fn job_view(
+    state: &AppState,
+    user: &CurrentUser,
+    session: &Session,
+    id: Uuid,
+) -> Result<JobView, Response> {
     let job = jobs::find_for_user(&state.pool, user.id, id)
         .await
         .map_err(|err| server_error("could not load job", err))?
@@ -204,10 +218,13 @@ async fn job_view(state: &AppState, user: &CurrentUser, id: Uuid) -> Result<JobV
     let changed = changed_items::count(&state.pool, job.id)
         .await
         .map_err(|err| server_error("could not count changed posts", err))?;
-    Ok(view_of(&job, changed))
+    let csrf = csrf::token(session)
+        .await
+        .map_err(|err| server_error("could not create csrf token", err))?;
+    Ok(view_of(&job, changed, csrf))
 }
 
-fn view_of(job: &Job, changed: i64) -> JobView {
+fn view_of(job: &Job, changed: i64, csrf: String) -> JobView {
     let number = |key: &str| job.progress[key].as_i64().unwrap_or(0);
     let hours_and_minutes = time::macros::format_description!("[hour]:[minute]");
     // Queued with a start time in the future means "waiting for API budget".
@@ -233,16 +250,24 @@ fn view_of(job: &Job, changed: i64) -> JobView {
         needs_reauth: job.status == JobStatus::NeedsReauth,
         last_error: job.last_error.clone(),
         active: !job.status.is_finished(),
+        can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
+        can_resume: job.status == JobStatus::Paused,
+        can_cancel: !job.status.is_finished(),
+        csrf,
     }
 }
 
 pub async fn show(
     user: CurrentUser,
+    session: Session,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Response {
-    match job_view(&state, &user, id).await {
-        Ok(v) => render(JobTemplate { v }),
+    match job_view(&state, &user, &session, id).await {
+        Ok(v) => render(JobTemplate {
+            v,
+            needs_reauth: reauth_needed(&state, &user).await,
+        }),
         Err(response) => response,
     }
 }
@@ -250,11 +275,95 @@ pub async fn show(
 /// Just the progress box, fetched by htmx every few seconds.
 pub async fn progress(
     user: CurrentUser,
+    session: Session,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Response {
-    match job_view(&state, &user, id).await {
+    match job_view(&state, &user, &session, id).await {
         Ok(v) => render(ProgressTemplate { v }),
         Err(response) => response,
     }
+}
+
+/// Must this user log in to Tumblr again? Used for the "Reconnect Tumblr" banner. If we cannot
+/// tell, show no banner rather than a wrong one.
+pub async fn reauth_needed(state: &AppState, user: &CurrentUser) -> bool {
+    connections::needs_reauth(&state.pool, user.id)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::error!(%err, "could not check the Tumblr connection");
+            false
+        })
+}
+
+#[derive(Deserialize)]
+pub struct CsrfForm {
+    #[serde(default)]
+    csrf: String,
+}
+
+enum Action {
+    Cancel,
+    Pause,
+    Resume,
+}
+
+/// Cancel, pause or resume one of the user's jobs, then go back to the job page.
+async fn control(
+    user: CurrentUser,
+    session: Session,
+    state: AppState,
+    id: Uuid,
+    form: CsrfForm,
+    action: Action,
+) -> Response {
+    if let Err(status) = csrf::verify(&session, &form.csrf).await {
+        return status.into_response();
+    }
+    // Someone else's job (or none at all) is a 404 and nothing is touched.
+    match jobs::find_for_user(&state.pool, user.id, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(err) => return server_error("could not load job", err),
+    }
+    let result = match action {
+        Action::Cancel => queue::cancel(&state.pool, user.id, id).await,
+        Action::Pause => queue::pause(&state.pool, user.id, id).await,
+        Action::Resume => queue::resume(&state.pool, user.id, id).await,
+    };
+    // `false` just means there was nothing to do (e.g. already finished): not an error.
+    if let Err(err) = result {
+        return server_error("could not change job", err);
+    }
+    Redirect::to(&format!("/jobs/{id}")).into_response()
+}
+
+pub async fn cancel(
+    user: CurrentUser,
+    session: Session,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    control(user, session, state, id, form, Action::Cancel).await
+}
+
+pub async fn pause(
+    user: CurrentUser,
+    session: Session,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    control(user, session, state, id, form, Action::Pause).await
+}
+
+pub async fn resume(
+    user: CurrentUser,
+    session: Session,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<CsrfForm>,
+) -> Response {
+    control(user, session, state, id, form, Action::Resume).await
 }

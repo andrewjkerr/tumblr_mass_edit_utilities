@@ -217,3 +217,44 @@ pub async fn is_cancel_requested(pool: &PgPool, job_id: Uuid) -> Result<bool, sq
         .fetch_one(pool)
         .await
 }
+
+/// Pause the user's job (a queued or running one). A step already under way finishes, but
+/// because every "step ended" update only applies to a `running` job, the job is not put back
+/// in the queue afterwards. `false` if there was nothing to pause.
+pub async fn pause(pool: &PgPool, user_id: Uuid, job_id: Uuid) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE jobs SET status = 'paused'
+         WHERE id = $1 AND user_id = $2 AND status IN ('queued', 'running')",
+    )
+    .bind(job_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Put a paused job back in the queue. `false` if it was not paused.
+pub async fn resume(pool: &PgPool, user_id: Uuid, job_id: Uuid) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE jobs SET status = 'queued', run_after = now()
+         WHERE id = $1 AND user_id = $2 AND status = 'paused'",
+    )
+    .bind(job_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// The user logged in to Tumblr again: their jobs that were waiting for that can go on, with
+/// a fresh set of retry attempts. Returns how many.
+pub async fn requeue_needs_reauth(pool: &PgPool, user_id: Uuid) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE jobs SET status = 'queued', run_after = now(), attempts = 0, last_error = NULL
+         WHERE user_id = $1 AND status = 'needs_reauth'",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}

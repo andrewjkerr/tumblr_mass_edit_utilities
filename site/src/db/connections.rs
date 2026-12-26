@@ -209,6 +209,16 @@ async fn write_tokens(
     Ok(())
 }
 
+/// Does this user have to log in to Tumblr again? (`false` if they have no connection.)
+pub async fn needs_reauth(pool: &PgPool, user_id: Uuid) -> Result<bool, sqlx::Error> {
+    let flag: Option<bool> =
+        sqlx::query_scalar("SELECT needs_reauth FROM tumblr_connections WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(flag.unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

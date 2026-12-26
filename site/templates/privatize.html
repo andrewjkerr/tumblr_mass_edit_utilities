@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Make posts private{% endblock %}
+{% block banner %}{% include "reauth_banner.html" %}{% endblock %}
 {% block content %}
 <h1>Make posts private: {{ blog }}</h1>
 {% if let Some(job_id) = active_job %}

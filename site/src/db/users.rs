@@ -75,6 +75,16 @@ pub async fn blogs_for(pool: &PgPool, user_id: Uuid) -> Result<Vec<Blog>, sqlx::
     .await
 }
 
+/// Delete the user and, through `ON DELETE CASCADE`, everything of theirs: blogs, Tumblr
+/// connection, jobs and the log of changed posts.
+pub async fn delete(pool: &PgPool, user_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

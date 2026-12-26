@@ -11,6 +11,7 @@ use crate::auth::csrf;
 use crate::auth::session::CurrentUser;
 use crate::db::{jobs, users};
 use crate::web::AppState;
+use crate::web::jobs_routes;
 
 #[derive(Template)]
 #[template(path = "home.html")]
@@ -23,6 +24,7 @@ pub struct DashboardTemplate {
     pub csrf: String,
     pub blogs: Vec<String>,
     pub job_link: Option<JobLink>,
+    pub needs_reauth: bool,
 }
 
 /// A link to the user's most recent job.
@@ -60,11 +62,13 @@ pub async fn dashboard(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let needs_reauth = jobs_routes::reauth_needed(&state, &user).await;
     render(DashboardTemplate {
         tumblr_name: user.tumblr_name,
         csrf,
         blogs,
         job_link,
+        needs_reauth,
     })
 }
 

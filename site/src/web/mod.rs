@@ -9,6 +9,7 @@ use sqlx::PgPool;
 use crate::auth::{login, session};
 use crate::config::Config;
 
+pub mod account;
 pub mod jobs_routes;
 pub mod pages;
 
@@ -37,6 +38,10 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs", post(jobs_routes::create))
         .route("/jobs/{id}", get(jobs_routes::show))
         .route("/jobs/{id}/progress", get(jobs_routes::progress))
+        .route("/jobs/{id}/cancel", post(jobs_routes::cancel))
+        .route("/jobs/{id}/pause", post(jobs_routes::pause))
+        .route("/jobs/{id}/resume", post(jobs_routes::resume))
+        .route("/account/delete", post(account::delete))
 }
 
 /// Wrap routes in the session middleware and attach the shared state.

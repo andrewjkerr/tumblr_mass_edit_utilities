@@ -127,6 +127,8 @@ and, in another terminal, `cargo run -- worker`. Run only one worker. Put `tails
 any HTTPS proxy) in front of port 3001: the login cookie requires HTTPS. Tests need Postgres:
 `cargo test`.
 
+Jobs that really change posts stay switched off (dry runs only) until you set `ALLOW_EDITS=true`; do that after the manual Tumblr checks below. Behind a proxy such as `tailscale serve`, also set `TRUST_FORWARDED_FOR=true`.
+
 Set `BASE_URL` to the public HTTPS address and register `BASE_URL/auth/callback` as the redirect
 URL of your Tumblr app. Add the Tumblr usernames you want to let in to `ALLOWED_TUMBLR_NAMES`.
 See [`site/docs/tumblr-api-notes.md`](site/docs/tumblr-api-notes.md) for the checks to run

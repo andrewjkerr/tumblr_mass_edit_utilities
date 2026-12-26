@@ -18,6 +18,21 @@ use crate::jobs::limiter::{Budget, BudgetKeeper, BudgetWait, RecordOnlyBudget};
 use crate::tumblr::oauth;
 use crate::tumblr::types::{BlogInfo, Post, PostsPage, PostsQuery, UserId, UserInfo};
 
+/// The HTTP client used for every call to Tumblr. Without time limits one stuck connection
+/// would freeze the one worker (and every user's jobs) forever.
+pub fn http_client(total_timeout: std::time::Duration) -> Client {
+    Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(total_timeout)
+        .build()
+        .expect("the HTTP client settings are valid")
+}
+
+/// [`http_client`] with the timeout the app uses.
+pub fn default_http_client() -> Client {
+    http_client(std::time::Duration::from_secs(30))
+}
+
 /// Turn an HTTP response into either the JSON we expect or a [`TumblrError`]. Every call to
 /// Tumblr goes through here, so odd answers (an HTML error page from a proxy, say) become an
 /// error value instead of a panic.

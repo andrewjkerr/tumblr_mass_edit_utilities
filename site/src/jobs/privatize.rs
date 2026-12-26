@@ -10,8 +10,7 @@ use crate::jobs::limiter::Limits;
 use crate::jobs::queue;
 use crate::jobs::runner::{JobKindRunner, StepOutcome};
 use crate::tumblr::client::TumblrApi;
-use crate::tumblr::error::TumblrError;
-use crate::tumblr::pagination::{Cursor, Next, PagingState, next_decision};
+use crate::tumblr::pagination::{Cursor, Next, PagingState, StopReason, next_decision};
 use crate::tumblr::types::PostsQuery;
 
 /// What the user asked for; stored as JSON in `jobs.params`.
@@ -41,7 +40,7 @@ impl<A: TumblrApi> PrivatizeRunner<A> {
     }
 }
 
-/// How far a job has got, shown on the job page. Counts add up across steps.
+/// How far a job has got, shown on the job page and saved in the job row.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Progress {
     pages: i64,
@@ -49,92 +48,123 @@ struct Progress {
     changed: i64,
     /// For a dry run: posts that would be made private.
     would_change: i64,
+    /// Posts of the current page still to be changed. Saved *before* any edit, so a step that
+    /// is interrupted (out of budget, Tumblr down, process killed) carries on with these
+    /// instead of fetching the page again.
+    #[serde(default)]
+    pending: Vec<String>,
+    /// Where to go once `pending` is done; `None` means that was the last page.
+    #[serde(default)]
+    pending_next: Option<PagingState>,
+    /// Why the walk ended, in words for the user.
+    #[serde(default)]
+    stopped: Option<String>,
+}
+
+fn stop_text(reason: StopReason) -> String {
+    match reason {
+        StopReason::NoPosts => "the blog has no posts left to look at",
+        StopReason::NoNextPage => "there are no older posts",
+        StopReason::EmptyPagesInARow => "several pages in a row had nothing to change",
+        StopReason::MaxPages => "the page limit was reached (some posts may remain)",
+    }
+    .to_string()
 }
 
 impl<A: TumblrApi> JobKindRunner for PrivatizeRunner<A> {
     /// One step = one page of posts.
     async fn run_step(&self, job: &Job) -> anyhow::Result<StepOutcome> {
         let params: PrivatizeParams = serde_json::from_value(job.params.clone())?;
-        let progress: Progress = serde_json::from_value(job.progress.clone()).unwrap_or_default();
+        let mut progress: Progress =
+            serde_json::from_value(job.progress.clone()).unwrap_or_default();
 
-        // Where to start: the saved position, or the very beginning. We walk by date
+        // Where we are: the saved position, or the very beginning. We walk by date
         // ("posts before this time"), moving the time back page by page.
         let state: PagingState = match &job.cursor {
             Some(saved) => serde_json::from_value(saved.clone())?,
             None => PagingState::start(Cursor::Before(params.before)),
         };
-        let mut query = PostsQuery {
-            tag: params.tag.clone(),
-            ..PostsQuery::default()
-        };
-        state.apply_to(&mut query);
 
-        // A Tumblr error here is not a crash: it decides what the job does next.
-        let page = match self.api.posts(job.user_id, &params.blog, &query).await {
-            Ok(page) => page,
-            Err(error) => return Ok(StepOutcome::from(&error)),
-        };
-        let decision = next_decision(&state, &page);
+        // Part 1: find the posts to change, unless an earlier attempt already did.
+        if progress.pending.is_empty() {
+            let mut query = PostsQuery {
+                tag: params.tag.clone(),
+                ..PostsQuery::default()
+            };
+            state.apply_to(&mut query);
 
-        // Change the posts one at a time, remembering each one that really changed.
-        let mut changed: Vec<ChangedItem> = vec![];
-        let mut failure: Option<TumblrError> = None;
-        if !params.dry_run {
-            for post_id in &decision.post_ids {
-                match self
-                    .api
-                    .make_private(job.user_id, &params.blog, post_id)
-                    .await
-                {
-                    // Only published posts are ever eligible, so that is what they were.
-                    Ok(()) => changed.push(ChangedItem {
-                        post_id: post_id.clone(),
-                        previous_state: "published".to_string(),
-                    }),
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
+            // A Tumblr error here is not a crash: it decides what the job does next.
+            let page = match self.api.posts(job.user_id, &params.blog, &query).await {
+                Ok(page) => page,
+                Err(error) => return Ok(StepOutcome::from(&error)),
+            };
+            let decision = next_decision(&state, &page);
+            progress.pages += 1;
+            match decision.next {
+                Next::Continue(next) => {
+                    progress.pending_next = Some(next);
+                    progress.stopped = None;
                 }
+                Next::Stop(reason) => {
+                    progress.pending_next = None;
+                    progress.stopped = Some(stop_text(reason));
+                }
+            }
+
+            if params.dry_run {
+                progress.would_change += decision.post_ids.len() as i64;
+            } else {
+                progress.pending = decision.post_ids;
+                // Remember the page's work before touching Tumblr.
+                let mut conn = self.pool.acquire().await?;
+                queue::save_progress(&mut conn, job.id, &serde_json::to_value(&progress)?).await?;
             }
         }
 
-        let (next_state, outcome) = match &decision.next {
-            Next::Continue(next) => (next.clone(), StepOutcome::Continue),
-            Next::Stop(_) => (state.clone(), StepOutcome::Done),
-        };
-        let new_progress = Progress {
-            pages: progress.pages + 1,
-            changed: progress.changed + changed.len() as i64,
-            would_change: progress.would_change
-                + if params.dry_run {
-                    decision.post_ids.len() as i64
-                } else {
-                    0
-                },
-        };
-
-        // One transaction: the log of changed posts and the new position go in together, or
-        // not at all. If a post failed half-way, the posts that did change are still logged
-        // (they really are private now), but the position stays put so the page is looked at
-        // again; the already-private posts are no longer eligible, so nothing is edited twice.
-        let mut tx = self.pool.begin().await?;
-        changed_items::record(&mut tx, job.id, &params.blog, &changed).await?;
-        if failure.is_none() {
-            queue::save_step(
+        // Part 2: change the posts one at a time. Each one is written to the log in the same
+        // breath, so the log is right even if the process is killed half-way through a page.
+        while let Some(post_id) = progress.pending.first().cloned() {
+            if let Err(error) = self
+                .api
+                .make_private(job.user_id, &params.blog, &post_id)
+                .await
+            {
+                return Ok(StepOutcome::from(&error));
+            }
+            progress.pending.remove(0);
+            progress.changed += 1;
+            let mut tx = self.pool.begin().await?;
+            changed_items::record(
                 &mut tx,
                 job.id,
-                &serde_json::to_value(&next_state)?,
-                &serde_json::to_value(&new_progress)?,
+                &params.blog,
+                &[ChangedItem {
+                    post_id,
+                    // Only published posts are ever eligible, so that is what they were.
+                    previous_state: "published".to_string(),
+                }],
             )
             .await?;
+            queue::save_progress(&mut tx, job.id, &serde_json::to_value(&progress)?).await?;
+            tx.commit().await?;
         }
-        tx.commit().await?;
 
-        match failure {
-            Some(error) => Ok(StepOutcome::from(&error)),
-            None => Ok(outcome),
-        }
+        // Part 3: the page is finished. Move the position on, in one write with the progress.
+        let next = progress.pending_next.take();
+        let outcome = if next.is_some() {
+            StepOutcome::Continue
+        } else {
+            StepOutcome::Done
+        };
+        let mut conn = self.pool.acquire().await?;
+        queue::save_step(
+            &mut conn,
+            job.id,
+            &serde_json::to_value(next.as_ref().unwrap_or(&state))?,
+            &serde_json::to_value(&progress)?,
+        )
+        .await?;
+        Ok(outcome)
     }
 }
 

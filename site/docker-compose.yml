@@ -19,8 +19,10 @@ services:
       POSTGRES_USER: tumblr
       POSTGRES_PASSWORD: tumblr
       POSTGRES_DB: tumblr_site
+    # Reachable from this machine only: the password is a well-known one, and Docker's
+    # published ports bypass the host firewall. Other containers reach it as `db`.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
@@ -54,6 +56,8 @@ services:
     <<: *app
     command: ["tumblr_site", "worker"]
     restart: unless-stopped
+    # Time to finish the step under way when stopped (a page of edits can take a while).
+    stop_grace_period: 2m
     depends_on:
       migrate:
         condition: service_completed_successfully

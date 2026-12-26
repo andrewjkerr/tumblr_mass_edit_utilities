@@ -33,24 +33,78 @@ async fn make_user(pool: &PgPool, name: &str) -> Uuid {
     users::upsert_with_blogs(pool, name, &[]).await.unwrap().id
 }
 
-fn in_the_future(when: OffsetDateTime) -> bool {
-    when > OffsetDateTime::now_utc()
-}
-
 #[sqlx::test]
-async fn hourly_cap_blocks_the_call_after_the_limit_with_retry_at_in_the_future(pool: PgPool) {
+async fn hourly_cap_is_a_rolling_hour_and_retry_at_is_when_the_oldest_call_ages_out(pool: PgPool) {
     let user = make_user(&pool, "alice").await;
     let budget = WorkerBudget::new(pool.clone(), limits(3, 1000, 1000));
-
+    // Three calls made 40 minutes ago fill the hour.
     for _ in 0..3 {
-        budget.acquire(Some(user)).await.unwrap();
+        sqlx::query(
+            "INSERT INTO api_calls (user_id, at) VALUES ($1, now() - interval '40 minutes')",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
+
     let wait = budget.acquire(Some(user)).await.unwrap_err();
 
     assert_eq!(wait.reason, WaitReason::Hourly);
-    assert!(in_the_future(wait.retry_at));
-    // 3 per hour => one token back every 20 minutes.
-    assert!(wait.retry_at < OffsetDateTime::now_utc() + time::Duration::minutes(21));
+    // They leave the window in 20 minutes: not before, and not "a few seconds from now".
+    let until = wait.retry_at - OffsetDateTime::now_utc();
+    assert!(
+        until > time::Duration::minutes(19) && until < time::Duration::minutes(21),
+        "{until}"
+    );
+}
+
+#[sqlx::test]
+async fn the_hourly_limit_holds_across_a_worker_restart(pool: PgPool) {
+    let user = make_user(&pool, "alice").await;
+    let first = WorkerBudget::new(pool.clone(), limits(3, 1000, 1000));
+    for _ in 0..3 {
+        first.acquire(Some(user)).await.unwrap();
+    }
+
+    // A fresh process (restart, crash loop) does not get a fresh allowance.
+    let second = WorkerBudget::new(pool.clone(), limits(3, 1000, 1000));
+
+    assert_eq!(
+        second.acquire(Some(user)).await.unwrap_err().reason,
+        WaitReason::Hourly
+    );
+}
+
+#[sqlx::test]
+async fn web_calls_count_toward_the_hourly_limit_too(pool: PgPool) {
+    let web = RecordOnlyBudget::new(pool.clone());
+    for _ in 0..3 {
+        web.acquire(None).await.unwrap();
+    }
+
+    let worker = WorkerBudget::new(pool.clone(), limits(3, 1000, 1000));
+
+    assert_eq!(
+        worker.acquire(None).await.unwrap_err().reason,
+        WaitReason::Hourly
+    );
+}
+
+#[sqlx::test]
+async fn calls_older_than_an_hour_do_not_count_toward_the_hourly_limit(pool: PgPool) {
+    let user = make_user(&pool, "alice").await;
+    sqlx::query("INSERT INTO api_calls (user_id, at) VALUES ($1, now() - interval '61 minutes')")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let budget = WorkerBudget::new(pool.clone(), limits(1, 1000, 1000));
+
+    budget
+        .acquire(Some(user))
+        .await
+        .expect("the old call is outside the hour");
 }
 
 #[sqlx::test]

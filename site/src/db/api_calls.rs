@@ -13,30 +13,43 @@ pub async fn record(pool: &PgPool, user_id: Option<Uuid>) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// How many calls were made in the last 24 hours, by everyone (`user_id: None`) or by one user.
-pub async fn count_last_day(pool: &PgPool, user_id: Option<Uuid>) -> Result<i64, sqlx::Error> {
+/// How many calls were made in the last `hours` hours, by everyone (`user_id: None`) or by
+/// one user.
+pub async fn count_in_window(
+    pool: &PgPool,
+    user_id: Option<Uuid>,
+    hours: i32,
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT count(*) FROM api_calls
-         WHERE at > now() - interval '24 hours' AND ($1::uuid IS NULL OR user_id = $1)",
+         WHERE at > now() - make_interval(hours => $2) AND ($1::uuid IS NULL OR user_id = $1)",
     )
     .bind(user_id)
+    .bind(hours)
     .fetch_one(pool)
     .await
 }
 
-/// The time of the call at position `offset` (0 = oldest) among the last 24 hours' calls.
-/// Used to work out when enough old calls will have aged out of the window.
-pub async fn nth_oldest_in_last_day(
+/// [`count_in_window`] over the last 24 hours.
+pub async fn count_last_day(pool: &PgPool, user_id: Option<Uuid>) -> Result<i64, sqlx::Error> {
+    count_in_window(pool, user_id, 24).await
+}
+
+/// The time of the call at position `offset` (0 = oldest) among the calls in the last `hours`
+/// hours. Used to work out when enough old calls will have aged out of the window.
+pub async fn nth_oldest_in_window(
     pool: &PgPool,
     user_id: Option<Uuid>,
+    hours: i32,
     offset: i64,
 ) -> Result<Option<OffsetDateTime>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT at FROM api_calls
-         WHERE at > now() - interval '24 hours' AND ($1::uuid IS NULL OR user_id = $1)
-         ORDER BY at OFFSET $2 LIMIT 1",
+         WHERE at > now() - make_interval(hours => $2) AND ($1::uuid IS NULL OR user_id = $1)
+         ORDER BY at OFFSET $3 LIMIT 1",
     )
     .bind(user_id)
+    .bind(hours)
     .bind(offset)
     .fetch_optional(pool)
     .await

@@ -54,8 +54,12 @@ async fn worker() -> anyhow::Result<()> {
         pool.clone(),
         config.call_limits,
     )));
-    let api =
-        HttpTumblr::new(reqwest::Client::new(), Arc::new(config), pool.clone()).with_budget(budget);
+    let api = HttpTumblr::new(
+        tumblr_site::tumblr::client::default_http_client(),
+        Arc::new(config),
+        pool.clone(),
+    )
+    .with_budget(budget);
     let runner = PrivatizeRunner::new(api, pool.clone());
 
     // Delete old data once an hour.
@@ -98,7 +102,7 @@ async fn serve() -> anyhow::Result<()> {
     let state = AppState {
         config: std::sync::Arc::new(config),
         pool,
-        http: reqwest::Client::new(),
+        http: tumblr_site::tumblr::client::default_http_client(),
     };
     // `with_connect_info` lets handlers see the client's address (used by the login limit).
     axum::serve(

@@ -60,6 +60,8 @@ pub struct JobView {
     pub changed: i64,
     pub needs_reauth: bool,
     pub last_error: Option<String>,
+    /// Why the walk ended (once it has).
+    pub stopped: Option<String>,
     /// Still in progress, so the page keeps polling.
     pub active: bool,
     pub can_pause: bool,
@@ -92,6 +94,7 @@ pub struct PrivatizeTemplate {
     pub estimate_text: Option<String>,
     pub active_job: Option<Uuid>,
     pub needs_reauth: bool,
+    pub edits_enabled: bool,
 }
 
 /// The page before starting: what will happen, a rough time estimate, and the confirm form.
@@ -141,6 +144,7 @@ pub async fn privatize_form(
         estimate_text,
         active_job,
         needs_reauth: reauth_needed(&state, &user).await,
+        edits_enabled: state.config.allow_edits,
     })
 }
 
@@ -185,12 +189,21 @@ pub async fn create(
         );
     }
 
+    let dry_run = form.dry_run.is_some();
+    if !dry_run && !state.config.allow_edits {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Live edits are switched off",
+            "This site is still being checked against Tumblr, so only dry runs are allowed for now.",
+        );
+    }
+
     let tag = form.tag.trim();
     let params = PrivatizeParams {
         blog: blog.name,
         tag: (!tag.is_empty()).then(|| tag.to_string()),
         before: None,
-        dry_run: form.dry_run.is_some(),
+        dry_run,
     };
     let params = match serde_json::to_value(&params) {
         Ok(value) => value,
@@ -249,6 +262,7 @@ fn view_of(job: &Job, changed: i64, csrf: String) -> JobView {
         changed,
         needs_reauth: job.status == JobStatus::NeedsReauth,
         last_error: job.last_error.clone(),
+        stopped: job.progress["stopped"].as_str().map(str::to_string),
         active: !job.status.is_finished(),
         can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
         can_resume: job.status == JobStatus::Paused,

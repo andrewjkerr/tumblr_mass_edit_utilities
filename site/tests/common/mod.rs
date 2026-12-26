@@ -31,6 +31,8 @@ pub fn test_config_with(overrides: &[(&str, &str)]) -> Config {
         ("TOKEN_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
         ("SESSION_SECRET", "a-long-enough-session-secret-0123456789"),
         ("ALLOWED_TUMBLR_NAMES", "alice"),
+        // Live edits are off by default in production; tests that start real jobs need them on.
+        ("ALLOW_EDITS", "true"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))

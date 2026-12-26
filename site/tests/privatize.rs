@@ -32,6 +32,9 @@ struct FakeState {
     /// `posts` fails with this (once).
     fail_posts_with: Option<TumblrError>,
     edit_calls: Vec<String>,
+    posts_calls: usize,
+    /// After this many successful edits, `make_private` answers "out of budget".
+    budget_runs_out_after_edits: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +81,14 @@ impl FakeTumblr {
         self.0.lock().unwrap().fail_edit_of = None;
     }
 
+    fn posts_calls(&self) -> usize {
+        self.0.lock().unwrap().posts_calls
+    }
+
+    fn budget_runs_out_after(&self, edits: Option<usize>) {
+        self.0.lock().unwrap().budget_runs_out_after_edits = edits;
+    }
+
     fn fail_posts_with(&self, error: TumblrError) {
         self.0.lock().unwrap().fail_posts_with = Some(error);
     }
@@ -96,6 +107,7 @@ impl TumblrApi for FakeTumblr {
         query: &PostsQuery,
     ) -> Result<PostsPage, TumblrError> {
         let mut state = self.0.lock().unwrap();
+        state.posts_calls += 1;
         if let Some(error) = state.fail_posts_with.take() {
             return Err(error);
         }
@@ -126,6 +138,15 @@ impl TumblrApi for FakeTumblr {
         post_id: &str,
     ) -> Result<(), TumblrError> {
         let mut state = self.0.lock().unwrap();
+        if state
+            .budget_runs_out_after_edits
+            .is_some_and(|n| state.edit_calls.len() >= n)
+        {
+            return Err(TumblrError::BudgetExhausted {
+                retry_at: OffsetDateTime::now_utc() + time::Duration::minutes(30),
+                reason: "Hourly".into(),
+            });
+        }
         if state.fail_edit_of.as_deref() == Some(post_id) {
             return Err(TumblrError::Api {
                 status: 500,
@@ -469,6 +490,119 @@ async fn a_walk_over_many_pages_ends_done_and_never_edits_a_post_twice(pool: PgP
     assert_eq!(calls.len(), 9, "each post edited exactly once");
     assert_eq!(api.state_of("pin"), PostState::Published);
     assert_eq!(api.state_of("draft"), PostState::Other);
+}
+
+#[sqlx::test]
+async fn budget_refusal_mid_page_does_not_refetch_the_page(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            published("1", "2020-01-04 12:00:00 GMT"),
+            published("2", "2020-01-03 12:00:00 GMT"),
+            published("3", "2020-01-02 12:00:00 GMT"),
+        ],
+        50,
+    );
+    api.budget_runs_out_after(Some(1));
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_job(&pool, user, params(false)).await;
+
+    let first = step(&pool, &runner, user, job.id).await;
+
+    assert!(matches!(first, StepOutcome::WaitUntil(_)), "{first:?}");
+    assert_eq!(api.posts_calls(), 1);
+    assert_eq!(logged_ids(&pool, job.id).await, vec!["1"]);
+
+    // Budget is back. The step carries on with the posts it already knows about; it does not
+    // spend a call re-fetching a page it has already seen (which, with a tight budget,
+    // would use up every call and never get to the edits).
+    api.budget_runs_out_after(None);
+    step(&pool, &runner, user, job.id).await;
+
+    assert_eq!(
+        api.posts_calls(),
+        1,
+        "the page was not fetched a second time"
+    );
+    assert_eq!(api.edit_calls(), vec!["1", "2", "3"]);
+    assert_eq!(logged_ids(&pool, job.id).await, vec!["1", "2", "3"]);
+}
+
+#[sqlx::test]
+async fn each_edit_is_logged_as_soon_as_it_happens(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            published("1", "2020-01-04 12:00:00 GMT"),
+            published("2", "2020-01-03 12:00:00 GMT"),
+            published("3", "2020-01-02 12:00:00 GMT"),
+        ],
+        50,
+    );
+    // The process "dies" (here: the third edit fails hard) after two posts were made private.
+    api.fail_edit_of("3");
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_job(&pool, user, params(false)).await;
+
+    step(&pool, &runner, user, job.id).await;
+
+    assert_eq!(logged_ids(&pool, job.id).await, vec!["1", "2"]);
+    let after = jobs::find_for_user(&pool, user, job.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.progress["changed"], 2);
+    assert_eq!(after.progress["pending"], json!(["3"]));
+}
+
+#[sqlx::test]
+async fn a_finished_job_records_why_it_stopped(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let runner = PrivatizeRunner::new(FakeTumblr::with_posts(vec![], 50), pool.clone());
+    let job = start_job(&pool, user, params(false)).await;
+
+    step(&pool, &runner, user, job.id).await;
+
+    let after = jobs::find_for_user(&pool, user, job.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        after.progress["stopped"]
+            .as_str()
+            .is_some_and(|s| s.contains("no posts")),
+        "{}",
+        after.progress
+    );
+}
+
+#[sqlx::test]
+async fn running_the_job_again_after_a_cancel_reaches_older_public_posts(pool: PgPool) {
+    let user = make_user(&pool).await;
+    // The 8 newest posts are already private (done by an earlier, cancelled job); two older
+    // public ones remain. With 2 posts per page that is 4 pages with nothing to change first.
+    let mut posts = vec![];
+    for day in 10..18 {
+        posts.push(post(
+            &format!("priv{day}"),
+            PostState::Private,
+            false,
+            &format!("2020-02-{day:02} 12:00:00 GMT"),
+        ));
+    }
+    posts.push(published("old1", "2020-01-02 12:00:00 GMT"));
+    posts.push(published("old2", "2020-01-01 12:00:00 GMT"));
+    let api = FakeTumblr::with_posts(posts, 2);
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_job(&pool, user, params(false)).await;
+
+    for _ in 0..20 {
+        if step(&pool, &runner, user, job.id).await == StepOutcome::Done {
+            break;
+        }
+    }
+
+    assert_eq!(api.edit_calls(), vec!["old1", "old2"]);
 }
 
 // ---- the real HTTP client, against a mock Tumblr ----

@@ -3,6 +3,9 @@
   {% if let Some(until) = v.waiting_until %}
   <p>Waiting for API budget, resumes about {{ until }}.</p>
   {% endif %}
+  {% if let Some(why) = v.stopped %}
+  {% if !v.active %}<p>Finished because {{ why }}.</p>{% endif %}
+  {% endif %}
   <p>Pages checked: {{ v.pages }}</p>
   {% if v.dry_run %}
   <p>Posts that would be made private: {{ v.would_change }}</p>

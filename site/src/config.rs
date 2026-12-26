@@ -38,6 +38,9 @@ pub struct Config {
     /// Take the client's address from the last `X-Forwarded-For` entry (set by a proxy we
     /// trust, such as `tailscale serve` or a load balancer) instead of the socket's peer.
     pub trust_forwarded_for: bool,
+    /// Whether jobs may really change posts. Off by default: until the Tumblr checks in
+    /// `docs/tumblr-api-notes.md` have been done, only dry runs are allowed.
+    pub allow_edits: bool,
 }
 
 /// Why loading the configuration failed. `thiserror` writes the `Display` impl from the
@@ -136,6 +139,17 @@ impl Config {
             }
         };
 
+        let allow_edits = match vars.get("ALLOW_EDITS").map(String::as_str) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(other) => {
+                return Err(invalid(
+                    "ALLOW_EDITS",
+                    format!("expected true or false, got {other}"),
+                ));
+            }
+        };
+
         let defaults = Limits::default();
         let limit = |name: &'static str, default: u32| -> Result<u32, ConfigError> {
             match vars.get(name) {
@@ -166,6 +180,7 @@ impl Config {
             call_limits,
             retention_days,
             trust_forwarded_for,
+            allow_edits,
         })
     }
 }
@@ -360,6 +375,16 @@ mod tests {
         env.insert("TRUST_FORWARDED_FOR".into(), "true".into());
         assert!(Config::from_map(&env).unwrap().trust_forwarded_for);
         env.insert("TRUST_FORWARDED_FOR".into(), "yes".into());
+        assert!(Config::from_map(&env).is_err());
+    }
+
+    #[test]
+    fn live_edits_are_off_unless_switched_on() {
+        let mut env = base_env();
+        assert!(!Config::from_map(&env).unwrap().allow_edits);
+        env.insert("ALLOW_EDITS".into(), "true".into());
+        assert!(Config::from_map(&env).unwrap().allow_edits);
+        env.insert("ALLOW_EDITS".into(), "1".into());
         assert!(Config::from_map(&env).is_err());
     }
 }

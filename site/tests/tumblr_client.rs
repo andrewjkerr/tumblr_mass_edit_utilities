@@ -422,3 +422,28 @@ async fn total_posts_with_no_count_in_the_answer_is_a_decode_error_not_a_panic(p
         Err(TumblrError::Decode(_))
     ));
 }
+
+#[tokio::test]
+async fn a_tumblr_that_never_answers_becomes_a_network_error_instead_of_hanging_forever() {
+    use std::time::Duration;
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(3))
+                .set_body_json(user_info_body()),
+        )
+        .mount(&tumblr)
+        .await;
+    let config = test_config_with(&[("TUMBLR_API_BASE", &tumblr.uri())]);
+    let http = tumblr_site::tumblr::client::http_client(Duration::from_millis(300));
+
+    let result = tumblr_site::tumblr::client::fetch_user_info(
+        &http,
+        &config,
+        &SecretString::from("t".to_string()),
+    )
+    .await;
+
+    assert!(matches!(result, Err(TumblrError::Network(_))), "{result:?}");
+}

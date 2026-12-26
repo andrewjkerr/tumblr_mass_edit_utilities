@@ -112,6 +112,21 @@ pub async fn save_step(
     Ok(())
 }
 
+/// Store only the job's progress (not its cursor), e.g. to remember which posts of a page
+/// are still to be changed. Takes a plain connection so it can join a transaction.
+pub async fn save_progress(
+    conn: &mut PgConnection,
+    job_id: Uuid,
+    progress: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE jobs SET progress = $2 WHERE id = $1")
+        .bind(job_id)
+        .bind(progress)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 // The functions below record how a step ended. Each one only applies to a job that is still
 // `running`, so a job that was cancelled meanwhile cannot be brought back to life.
 

@@ -49,8 +49,10 @@ pub trait JobKindRunner: Send + Sync {
     fn run_step(&self, job: &Job) -> impl Future<Output = anyhow::Result<StepOutcome>> + Send;
 }
 
-/// A job may be tried this many times before it is marked failed.
-pub const MAX_ATTEMPTS: i32 = 5;
+/// A job may be tried this many times in a row before it is marked failed. With the backoff
+/// below (10 s doubling up to 15 min) that rides out about an hour and a half of Tumblr being
+/// down, so a short outage does not kill a job that has days of work in it.
+pub const MAX_ATTEMPTS: i32 = 12;
 
 /// How long to wait before retry number `attempts` (1, 2, 3...): 10s, 20s, 40s... capped at
 /// 15 minutes, plus up to 20% extra. `jitter` is a number in `0.0..1.0` (random in production)

@@ -486,3 +486,49 @@ async fn job_pages_redirect_anonymous_visitors_to_home(pool: PgPool) {
         assert_eq!(response.headers()[header::LOCATION], "/");
     }
 }
+
+#[sqlx::test]
+async fn live_jobs_are_refused_while_edits_are_switched_off_but_dry_runs_are_fine(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let config = test_config_with(&[("ALLOW_EDITS", "false")]);
+    let extra = Router::new().route("/test/login/{id}", get(test_login));
+    let app = web::build(
+        web::routes().merge(extra),
+        test_state_with(pool.clone(), config),
+    );
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    let live = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("blog", "alice-blog"),
+                ("confirm", "alice-blog"),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(live.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(job_count(&pool).await, 0);
+
+    let dry = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("blog", "alice-blog"),
+                ("confirm", "alice-blog"),
+                ("dry_run", "on"),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(dry.status(), StatusCode::SEE_OTHER);
+    assert_eq!(job_count(&pool).await, 1);
+}

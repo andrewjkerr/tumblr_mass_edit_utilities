@@ -3,17 +3,16 @@
 //! Three limits apply, checked in this order:
 //! 1. a Tumblr 429 pauses everything for an hour;
 //! 2. the rolling 24-hour totals, kept in Postgres: one for the whole site, one per user;
-//! 3. an hourly "token bucket" held in memory (this is why exactly ONE worker may run).
+//! 3. the rolling one-hour total, also in Postgres.
+//!
+//! All three are counted from the `api_calls` log, so web calls count too and a worker restart
+//! does not hand out a fresh allowance.
 //!
 //! The web process never blocks: it only records its calls, so they count in the totals.
 
 use std::future::Future;
-use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
-use governor::clock::{Clock, DefaultClock};
-use governor::state::{InMemoryState, NotKeyed};
-use governor::{Quota, RateLimiter};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
@@ -91,29 +90,27 @@ impl Budget for RecordOnlyBudget {
 pub struct WorkerBudget {
     pool: PgPool,
     limits: Limits,
-    hourly: RateLimiter<NotKeyed, InMemoryState, DefaultClock>,
     paused_until: Mutex<Option<OffsetDateTime>>,
 }
 
 impl WorkerBudget {
     pub fn new(pool: PgPool, limits: Limits) -> Self {
-        let per_hour = NonZeroU32::new(limits.hourly.max(1)).expect("max(1) is never zero");
         WorkerBudget {
             pool,
             limits,
-            hourly: RateLimiter::direct(Quota::per_hour(per_hour)),
             paused_until: Mutex::new(None),
         }
     }
 }
 
 impl WorkerBudget {
-    /// Is the rolling 24-hour count for `who` (everyone, or one user) below `limit`? If not,
+    /// Is the rolling count over the last `hours` hours for `who` (everyone, or one user) below `limit`? If not,
     /// say when the oldest counted calls will have aged out enough to make room.
-    async fn check_daily(
+    async fn check_window(
         &self,
         who: Option<UserId>,
         limit: u32,
+        hours: i32,
         reason: WaitReason,
         now: OffsetDateTime,
     ) -> Result<(), BudgetWait> {
@@ -125,7 +122,7 @@ impl WorkerBudget {
             }
         };
 
-        let count = api_calls::count_last_day(&self.pool, who)
+        let count = api_calls::count_in_window(&self.pool, who, hours)
             .await
             .map_err(database_trouble)?;
         if count < i64::from(limit) {
@@ -133,11 +130,12 @@ impl WorkerBudget {
         }
         // The counted calls, oldest first, are r0, r1, ... To get back under the limit the
         // first `count - limit + 1` of them must expire; the last of those is r[count - limit].
-        let oldest = api_calls::nth_oldest_in_last_day(&self.pool, who, count - i64::from(limit))
-            .await
-            .map_err(database_trouble)?;
+        let oldest =
+            api_calls::nth_oldest_in_window(&self.pool, who, hours, count - i64::from(limit))
+                .await
+                .map_err(database_trouble)?;
         let retry_at = oldest.map_or(now + time::Duration::hours(1), |at| {
-            at + time::Duration::hours(24)
+            at + time::Duration::hours(i64::from(hours))
         });
         Err(BudgetWait { retry_at, reason })
     }
@@ -157,26 +155,21 @@ impl Budget for WorkerBudget {
             });
         }
 
-        self.check_daily(None, self.limits.daily, WaitReason::Daily, now)
+        // Nothing is "taken" by these checks: only a call that really goes ahead is logged, so
+        // a refused call never uses up any of the budget.
+        self.check_window(None, self.limits.hourly, 1, WaitReason::Hourly, now)
+            .await?;
+        self.check_window(None, self.limits.daily, 24, WaitReason::Daily, now)
             .await?;
         if let Some(user) = user {
-            self.check_daily(
+            self.check_window(
                 Some(user),
                 self.limits.per_user_daily,
+                24,
                 WaitReason::UserAllowance,
                 now,
             )
             .await?;
-        }
-
-        // Last, because a token taken from the bucket is gone: only take one once the other
-        // checks have passed.
-        if let Err(not_until) = self.hourly.check() {
-            let wait = not_until.wait_time_from(DefaultClock::default().now());
-            return Err(BudgetWait {
-                retry_at: now + wait,
-                reason: WaitReason::Hourly,
-            });
         }
 
         if let Err(err) = api_calls::record(&self.pool, user).await {

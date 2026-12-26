@@ -3,6 +3,9 @@
 {% block banner %}{% include "reauth_banner.html" %}{% endblock %}
 {% block content %}
 <h1>Make posts private: {{ blog }}</h1>
+{% if !edits_enabled %}
+<p class="banner">Live edits are switched off while this site is being checked against Tumblr. You can run a dry run, which only counts what would change.</p>
+{% endif %}
 {% if let Some(job_id) = active_job %}
 <p class="banner">You already have a job running. <a href="/jobs/{{ job_id }}">See its progress</a>.</p>
 {% endif %}

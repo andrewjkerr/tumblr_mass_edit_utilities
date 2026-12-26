@@ -113,7 +113,12 @@ pub fn next_decision(state: &PagingState, page: &PostsPage) -> PageDecision {
         next: Next::Stop(reason),
     };
 
-    if state.pages_seen >= MAX_PAGES {
+    // Walking by date always ends by itself (the date must move back every page), so the two
+    // safety limits below only apply to the page-number walk, where Tumblr's own cursor could
+    // misbehave. Applying them to the date walk would end a re-run of a job early whenever
+    // the newest posts were already private, or on blogs bigger than 50,000 posts.
+    let walks_by_date = matches!(state.cursor, Cursor::Before(_));
+    if !walks_by_date && state.pages_seen >= MAX_PAGES {
         return stop(StopReason::MaxPages);
     }
     if page.posts.is_empty() {
@@ -132,7 +137,7 @@ pub fn next_decision(state: &PagingState, page: &PostsPage) -> PageDecision {
     } else {
         0
     };
-    if consecutive_empty >= MAX_CONSECUTIVE_EMPTY_PAGES {
+    if !walks_by_date && consecutive_empty >= MAX_CONSECUTIVE_EMPTY_PAGES {
         return stop(StopReason::EmptyPagesInARow);
     }
 
@@ -411,6 +416,40 @@ mod tests {
             &page(vec![published("2", "2020-01-01 00:00:00 GMT")], None),
         );
         assert_eq!(decision.next, Next::Stop(StopReason::NoNextPage));
+    }
+
+    #[test]
+    fn before_cursor_keeps_going_past_pages_with_nothing_eligible() {
+        // The user ran the job before, so the newest posts are already private. The walk must
+        // carry on down to the older, still public ones.
+        let mut state = PagingState::start(Cursor::Before(Some(2_000_000_000)));
+        state.consecutive_empty = MAX_CONSECUTIVE_EMPTY_PAGES;
+        let decision = next_decision(
+            &state,
+            &page(
+                vec![post(
+                    "old",
+                    PostState::Private,
+                    false,
+                    "2020-01-01 00:00:00 GMT",
+                )],
+                None,
+            ),
+        );
+        assert!(matches!(decision.next, Next::Continue(_)), "{decision:?}");
+    }
+
+    #[test]
+    fn before_cursor_is_not_limited_to_max_pages() {
+        // The cursor strictly moves back in time, so the walk always ends by itself.
+        let mut state = PagingState::start(Cursor::Before(Some(2_000_000_000)));
+        state.pages_seen = MAX_PAGES;
+        let decision = next_decision(
+            &state,
+            &page(vec![published("1", "2020-01-01 00:00:00 GMT")], None),
+        );
+        assert!(matches!(decision.next, Next::Continue(_)), "{decision:?}");
+        assert_eq!(decision.post_ids, vec!["1"]);
     }
 
     // ---- applying the cursor to a request, and saving it ----

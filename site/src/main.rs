@@ -1,5 +1,8 @@
 use clap::{Parser, Subcommand};
+use tokio_util::sync::CancellationToken;
 use tumblr_site::config::Config;
+use tumblr_site::db::jobs::Job;
+use tumblr_site::jobs::runner::{JobKindRunner, RunnerConfig, StepOutcome, run_forever};
 use tumblr_site::web::{AppState, router};
 
 /// One binary, three jobs: `serve` the website, run the background `worker`, or `migrate`
@@ -26,12 +29,44 @@ async fn main() -> anyhow::Result<()> {
 
     match Cli::parse().command {
         Command::Serve => serve().await,
-        Command::Worker => {
-            println!("worker: not implemented yet");
-            Ok(())
-        }
+        Command::Worker => worker().await,
         Command::Migrate => migrate().await,
     }
+}
+
+async fn worker() -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let pool = tumblr_site::db::connect(&config.database_url).await?;
+
+    // Ctrl-C or SIGTERM (what `docker stop` sends) asks the worker to finish its current step
+    // and then stop, instead of dying in the middle of one.
+    let shutdown = CancellationToken::new();
+    tokio::spawn(cancel_on_signal(shutdown.clone()));
+
+    tracing::info!("worker started");
+    run_forever(pool, PlaceholderRunner, RunnerConfig::default(), shutdown).await;
+    Ok(())
+}
+
+/// Stands in until the real PrivatizePosts runner exists: it just marks every job done.
+struct PlaceholderRunner;
+
+impl JobKindRunner for PlaceholderRunner {
+    async fn run_step(&self, job: &Job) -> anyhow::Result<StepOutcome> {
+        tracing::warn!(job = %job.id, "placeholder runner: marking job done without doing anything");
+        Ok(StepOutcome::Done)
+    }
+}
+
+async fn cancel_on_signal(shutdown: CancellationToken) {
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("could not listen for SIGTERM");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = sigterm.recv() => {}
+    }
+    tracing::info!("shutdown requested; finishing the current step");
+    shutdown.cancel();
 }
 
 async fn migrate() -> anyhow::Result<()> {

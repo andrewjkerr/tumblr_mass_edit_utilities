@@ -13,8 +13,11 @@ clap = { version = "4.6.10", features = ["derive"] }
 cookie = { version = "0.18", features = ["key-expansion"] }
 dotenvy = "0.15.7"
 rand = "0.10.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "form", "rustls"] }
 secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "time", "migrate", "macros"] }
 subtle = "2.6.1"
 thiserror = "2.0.24"
@@ -30,3 +33,4 @@ uuid = { version = "1.30.0", features = ["v4", "serde"] }
 [dev-dependencies]
 http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }
+wiremock = "0.6.5"

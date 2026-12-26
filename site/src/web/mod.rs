@@ -6,7 +6,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use sqlx::PgPool;
 
-use crate::auth::session;
+use crate::auth::{login, session};
 use crate::config::Config;
 
 pub mod pages;
@@ -17,6 +17,8 @@ pub mod pages;
 pub struct AppState {
     pub config: Arc<Config>,
     pub pool: PgPool,
+    /// Shared HTTP client for talking to Tumblr (it pools connections internally).
+    pub http: reqwest::Client,
 }
 
 /// Every route, not yet attached to any state or middleware. Tests add their own extra routes
@@ -27,6 +29,8 @@ pub fn routes() -> Router<AppState> {
         .route("/static/htmx.min.js", get(pages::htmx_js))
         .route("/healthz", get(healthz))
         .route("/dashboard", get(pages::dashboard))
+        .route("/auth/login", get(login::login))
+        .route("/auth/callback", get(login::callback))
         .route("/auth/logout", post(session::logout))
 }
 

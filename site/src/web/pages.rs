@@ -33,6 +33,22 @@ pub async fn dashboard(user: CurrentUser, session: Session) -> Response {
     }
 }
 
+#[derive(Template)]
+#[template(path = "error.html")]
+pub struct ErrorTemplate<'a> {
+    pub title: &'a str,
+    pub message: &'a str,
+}
+
+/// A simple page explaining what went wrong, sent with the given status code.
+pub fn error_page(status: StatusCode, title: &str, message: &str) -> Response {
+    let mut response = render(ErrorTemplate { title, message });
+    if response.status().is_success() {
+        *response.status_mut() = status;
+    }
+    response
+}
+
 pub async fn home() -> Response {
     render(HomeTemplate)
 }

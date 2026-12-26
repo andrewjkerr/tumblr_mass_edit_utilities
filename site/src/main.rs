@@ -50,6 +50,7 @@ async fn serve() -> anyhow::Result<()> {
     let state = AppState {
         config: std::sync::Arc::new(config),
         pool,
+        http: reqwest::Client::new(),
     };
     axum::serve(listener, router(state)).await?;
     Ok(())

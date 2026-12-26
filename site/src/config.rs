@@ -23,6 +23,12 @@ pub struct Config {
     pub session_secret: SecretString,
     /// Lowercased Tumblr usernames allowed to log in.
     pub allowed_tumblr_names: HashSet<String>,
+    /// Where we send users to approve access. Overridable for tests.
+    pub tumblr_authorize_url: Url,
+    /// Base URL of Tumblr's API (token endpoint, user info, posts). Overridable for tests.
+    pub tumblr_api_base: Url,
+    /// Send a PKCE challenge with the login request (turned off if Tumblr rejects it).
+    pub use_pkce: bool,
 }
 
 /// Why loading the configuration failed. `thiserror` writes the `Display` impl from the
@@ -78,6 +84,26 @@ impl Config {
             .filter(|name| !name.is_empty())
             .collect();
 
+        let optional_url = |name: &'static str, default: &str| -> Result<Url, ConfigError> {
+            let raw = vars.get(name).map(String::as_str).unwrap_or(default);
+            Url::parse(raw).map_err(|e| invalid(name, e.to_string()))
+        };
+        let tumblr_authorize_url = optional_url(
+            "TUMBLR_AUTHORIZE_URL",
+            "https://www.tumblr.com/oauth2/authorize",
+        )?;
+        let tumblr_api_base = optional_url("TUMBLR_API_BASE", "https://api.tumblr.com")?;
+        let use_pkce = match vars.get("USE_PKCE").map(String::as_str) {
+            None | Some("true") => true,
+            Some("false") => false,
+            Some(other) => {
+                return Err(invalid(
+                    "USE_PKCE",
+                    format!("expected true or false, got {other}"),
+                ));
+            }
+        };
+
         Ok(Config {
             database_url: get("DATABASE_URL")?.clone(),
             bind_addr,
@@ -87,7 +113,21 @@ impl Config {
             token_key,
             session_secret: SecretString::from(session_secret.clone()),
             allowed_tumblr_names,
+            tumblr_authorize_url,
+            tumblr_api_base,
+            use_pkce,
         })
+    }
+}
+
+impl Config {
+    /// The URL Tumblr sends the user back to after they approve (must match the one
+    /// registered with the Tumblr app).
+    pub fn redirect_uri(&self) -> String {
+        self.base_url
+            .join("auth/callback")
+            .expect("base_url is a valid URL, so appending a path works")
+            .to_string()
     }
 }
 
@@ -165,5 +205,32 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn from_map_uses_documented_tumblr_defaults() {
+        let config = Config::from_map(&base_env()).unwrap();
+        assert_eq!(
+            config.tumblr_authorize_url.as_str(),
+            "https://www.tumblr.com/oauth2/authorize"
+        );
+        assert_eq!(config.tumblr_api_base.as_str(), "https://api.tumblr.com/");
+        assert!(config.use_pkce);
+    }
+
+    #[test]
+    fn from_map_can_turn_pkce_off() {
+        let mut env = base_env();
+        env.insert("USE_PKCE".into(), "false".into());
+        assert!(!Config::from_map(&env).unwrap().use_pkce);
+    }
+
+    #[test]
+    fn redirect_uri_is_base_url_plus_auth_callback() {
+        let config = Config::from_map(&base_env()).unwrap();
+        assert_eq!(
+            config.redirect_uri(),
+            "https://example.ts.net/auth/callback"
+        );
     }
 }

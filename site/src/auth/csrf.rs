@@ -4,9 +4,6 @@
 //! read the token, so it cannot forge a valid one.
 
 use axum::http::StatusCode;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::Rng;
 use subtle::ConstantTimeEq;
 use tower_sessions::Session;
 
@@ -17,9 +14,7 @@ pub async fn token(session: &Session) -> Result<String, tower_sessions::session:
     if let Some(existing) = session.get::<String>(CSRF_KEY).await? {
         return Ok(existing);
     }
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let token = URL_SAFE_NO_PAD.encode(bytes);
+    let token = super::random_token();
     session.insert(CSRF_KEY, &token).await?;
     Ok(token)
 }
@@ -31,10 +26,15 @@ pub async fn verify(session: &Session, submitted: &str) -> Result<(), StatusCode
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::FORBIDDEN)?;
-    // Compare in constant time so response timing can't leak how much of a guess was right.
-    if expected.as_bytes().ct_eq(submitted.as_bytes()).into() {
+    if secure_eq(&expected, submitted) {
         Ok(())
     } else {
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+/// Compare two secrets in constant time, so response timing can't leak how much of a guess
+/// was right.
+pub fn secure_eq(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
 }

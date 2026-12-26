@@ -1,13 +1,12 @@
 mod common;
 
+use common::{body_string, cookie_pair, get_req, post_form, send, set_cookie};
+
 use axum::Router;
-use axum::body::Body;
 use axum::extract::Path;
-use axum::http::{Request, Response, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::routing::get;
-use http_body_util::BodyExt;
 use sqlx::PgPool;
-use tower::ServiceExt;
 use tower_sessions::Session;
 use tumblr_site::auth::session;
 use tumblr_site::db::users;
@@ -34,52 +33,6 @@ fn app(pool: PgPool) -> Router {
         web::routes().merge(extra),
         common::test_state_with_pool(pool),
     )
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Response<Body> {
-    app.clone().oneshot(request).await.unwrap()
-}
-
-fn get_req(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::get(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-fn post_form(path: &str, cookie: &str, body: String) -> Request<Body> {
-    Request::post(path)
-        .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(body))
-        .unwrap()
-}
-
-/// The full `Set-Cookie` header value, e.g. `__Host-session=...; Secure; HttpOnly`.
-fn set_cookie(response: &Response<Body>) -> String {
-    response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .to_string()
-}
-
-/// Just the `name=value` part, which is what a browser sends back in `Cookie:`.
-fn cookie_pair(response: &Response<Body>) -> String {
-    set_cookie(response).split(';').next().unwrap().to_string()
-}
-
-async fn body_string(response: Response<Body>) -> String {
-    String::from_utf8(
-        response
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec(),
-    )
-    .unwrap()
 }
 
 async fn make_user(pool: &PgPool) -> Uuid {

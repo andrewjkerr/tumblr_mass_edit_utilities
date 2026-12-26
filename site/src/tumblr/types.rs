@@ -16,3 +16,10 @@ pub struct TokenSet {
     pub refresh_token: Option<secrecy::SecretString>,
     pub expires_in_secs: i64,
 }
+
+/// Who a token belongs to, from `/v2/user/info`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserInfo {
+    pub name: String,
+    pub blogs: Vec<BlogInfo>,
+}

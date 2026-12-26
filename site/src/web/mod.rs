@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
+use axum::{Router, middleware};
 use sqlx::PgPool;
 
 use crate::auth::{login, session};
@@ -11,6 +12,7 @@ use crate::config::Config;
 
 pub mod account;
 pub mod jobs_routes;
+pub mod limits;
 pub mod pages;
 
 /// State shared by every request handler. It is cloned for each request, so anything big
@@ -30,6 +32,8 @@ pub fn routes() -> Router<AppState> {
         .route("/", get(pages::home))
         .route("/static/htmx.min.js", get(pages::htmx_js))
         .route("/healthz", get(healthz))
+        .route("/privacy", get(pages::privacy))
+        .route("/terms", get(pages::terms))
         .route("/dashboard", get(pages::dashboard))
         .route("/auth/login", get(login::login))
         .route("/auth/callback", get(login::callback))
@@ -47,7 +51,18 @@ pub fn routes() -> Router<AppState> {
 /// Wrap routes in the session middleware and attach the shared state.
 pub fn build(routes: Router<AppState>, state: AppState) -> Router {
     let session_layer = session::layer(&state.pool, &state.config.session_secret);
-    routes.layer(session_layer).with_state(state)
+    let login_limiter = Arc::new(limits::LoginLimiter::new(state.config.trust_forwarded_for));
+    routes
+        .layer(session_layer)
+        // Axum's body readers (forms etc.) answer 413 for anything bigger than this.
+        .layer(DefaultBodyLimit::max(limits::MAX_BODY_BYTES))
+        // Added last, so it is the outermost layer: too-eager visitors are turned away before
+        // a session is even created.
+        .layer(middleware::from_fn_with_state(
+            login_limiter,
+            limits::limit_login,
+        ))
+        .with_state(state)
 }
 
 pub fn router(state: AppState) -> Router {

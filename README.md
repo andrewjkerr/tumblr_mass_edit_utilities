@@ -108,3 +108,27 @@ ruby script.rb NewCommand
 ## Need help?
 
 File an issue! I'm more than happy to assist where I can. :)
+
+## Rust web app
+
+A multi-user website version of PrivatizePosts lives in [`site/`](site/). People log in with
+Tumblr, pick a blog and a background worker makes its published posts private, a page at a
+time, staying within Tumblr's rate limits. It is invite-only and separate from the Ruby CLI
+above, which is unchanged.
+
+```bash
+cd site
+cp .env.example .env        # fill in the Tumblr app credentials and two random secrets
+docker compose up --build   # Postgres, migrations, the website (127.0.0.1:3001) and the worker
+```
+
+Without Docker: `docker compose up -d db`, then `cargo run -- migrate`, `cargo run -- serve`
+and, in another terminal, `cargo run -- worker`. Run only one worker. Put `tailscale serve` (or
+any HTTPS proxy) in front of port 3001: the login cookie requires HTTPS. Tests need Postgres:
+`cargo test`.
+
+Set `BASE_URL` to the public HTTPS address and register `BASE_URL/auth/callback` as the redirect
+URL of your Tumblr app. Add the Tumblr usernames you want to let in to `ALLOWED_TUMBLR_NAMES`.
+See [`site/docs/tumblr-api-notes.md`](site/docs/tumblr-api-notes.md) for the checks to run
+against the real Tumblr API before trusting it with a real blog.
+

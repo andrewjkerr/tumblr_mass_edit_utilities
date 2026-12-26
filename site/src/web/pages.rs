@@ -73,6 +73,26 @@ pub async fn dashboard(
 }
 
 #[derive(Template)]
+#[template(path = "privacy.html")]
+pub struct PrivacyTemplate {
+    pub retention_days: u32,
+}
+
+#[derive(Template)]
+#[template(path = "terms.html")]
+pub struct TermsTemplate;
+
+pub async fn privacy(State(state): State<AppState>) -> Response {
+    render(PrivacyTemplate {
+        retention_days: state.config.retention_days,
+    })
+}
+
+pub async fn terms() -> Response {
+    render(TermsTemplate)
+}
+
+#[derive(Template)]
 #[template(path = "error.html")]
 pub struct ErrorTemplate<'a> {
     pub title: &'a str,

@@ -1,0 +1,56 @@
+name: Rust
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'site/**'
+      - '.github/workflows/rust.yml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - '.github/workflows/rust.yml'
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: site
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tumblr
+          POSTGRES_PASSWORD: tumblr
+          POSTGRES_DB: tumblr_site
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tumblr -d tumblr_site"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # The tests create their own throwaway databases on this server.
+      DATABASE_URL: postgres://tumblr:tumblr@localhost:5432/tumblr_site
+      # Check SQL against the committed `.sqlx/` files, as the Docker build does.
+      SQLX_OFFLINE: 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            site/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('site/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

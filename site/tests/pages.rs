@@ -41,3 +41,51 @@ async fn htmx_is_served_as_javascript() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "text/javascript");
 }
+
+#[tokio::test]
+async fn privacy_and_terms_pages_are_public() {
+    let app = router(common::test_state());
+
+    for (uri, expected) in [("/privacy", "What we store"), ("/terms", "provided as is")] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains(expected), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn privacy_page_states_the_retention_period_and_how_to_delete() {
+    let app = router(common::test_state());
+
+    let response = app
+        .oneshot(Request::get("/privacy").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("90 days"));
+    assert!(html.contains("Delete my data"));
+    assert!(html.contains("encrypted"));
+}
+
+#[tokio::test]
+async fn the_footer_links_to_both_legal_pages() {
+    let app = router(common::test_state());
+
+    let response = app
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains(r#"href="/privacy""#));
+    assert!(html.contains(r#"href="/terms""#));
+}

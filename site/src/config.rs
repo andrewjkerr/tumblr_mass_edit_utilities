@@ -33,6 +33,11 @@ pub struct Config {
     pub use_pkce: bool,
     /// How many Tumblr calls the site may make (see `jobs::limiter`).
     pub call_limits: Limits,
+    /// Finished jobs and stale reconnect-needed logins are deleted after this many days.
+    pub retention_days: u32,
+    /// Take the client's address from the last `X-Forwarded-For` entry (set by a proxy we
+    /// trust, such as `tailscale serve` or a load balancer) instead of the socket's peer.
+    pub trust_forwarded_for: bool,
 }
 
 /// Why loading the configuration failed. `thiserror` writes the `Display` impl from the
@@ -108,6 +113,29 @@ impl Config {
             }
         };
 
+        let retention_days = match vars.get("RETENTION_DAYS") {
+            None => 90,
+            Some(raw) => match raw.parse::<u32>() {
+                Ok(days) if days >= 1 => days,
+                _ => {
+                    return Err(invalid(
+                        "RETENTION_DAYS",
+                        format!("expected a whole number of days, 1 or more, got {raw}"),
+                    ));
+                }
+            },
+        };
+        let trust_forwarded_for = match vars.get("TRUST_FORWARDED_FOR").map(String::as_str) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(other) => {
+                return Err(invalid(
+                    "TRUST_FORWARDED_FOR",
+                    format!("expected true or false, got {other}"),
+                ));
+            }
+        };
+
         let defaults = Limits::default();
         let limit = |name: &'static str, default: u32| -> Result<u32, ConfigError> {
             match vars.get(name) {
@@ -136,6 +164,8 @@ impl Config {
             tumblr_api_base,
             use_pkce,
             call_limits,
+            retention_days,
+            trust_forwarded_for,
         })
     }
 }
@@ -295,5 +325,41 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn retention_defaults_to_90_days_and_can_be_changed() {
+        let mut env = base_env();
+        assert_eq!(Config::from_map(&env).unwrap().retention_days, 90);
+        env.insert("RETENTION_DAYS".into(), "30".into());
+        assert_eq!(Config::from_map(&env).unwrap().retention_days, 30);
+    }
+
+    #[test]
+    fn retention_must_be_a_positive_whole_number() {
+        for bad in ["0", "-3", "soon"] {
+            let mut env = base_env();
+            env.insert("RETENTION_DAYS".into(), bad.into());
+            assert!(
+                matches!(
+                    Config::from_map(&env),
+                    Err(ConfigError::Invalid {
+                        name: "RETENTION_DAYS",
+                        ..
+                    })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn forwarded_for_is_not_trusted_unless_asked() {
+        let mut env = base_env();
+        assert!(!Config::from_map(&env).unwrap().trust_forwarded_for);
+        env.insert("TRUST_FORWARDED_FOR".into(), "true".into());
+        assert!(Config::from_map(&env).unwrap().trust_forwarded_for);
+        env.insert("TRUST_FORWARDED_FOR".into(), "yes".into());
+        assert!(Config::from_map(&env).is_err());
     }
 }

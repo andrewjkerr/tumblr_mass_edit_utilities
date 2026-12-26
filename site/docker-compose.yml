@@ -1,3 +1,17 @@
+# `docker compose up` runs the whole thing: Postgres, a one-off database migration, the
+# website and the background worker. Put your settings in `.env` (see `.env.example`).
+x-app: &app
+  build: .
+  image: tumblr-site:local
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    # Inside Compose the database is reachable as `db`, not `localhost`.
+    DATABASE_URL: postgres://tumblr:tumblr@db:5432/tumblr_site
+    BIND_ADDR: 0.0.0.0:3001
+    APP_ENV: production
+
 services:
   db:
     image: postgres:16
@@ -14,6 +28,35 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  # Runs once, applies any new database migrations, then exits.
+  migrate:
+    <<: *app
+    command: ["tumblr_site", "migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    command: ["tumblr_site", "serve"]
+    # Only reachable from this machine; put `tailscale serve` (or a load balancer) in front.
+    ports:
+      - "127.0.0.1:3001:3001"
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Exactly ONE worker: the hourly call budget is counted in this process's memory.
+  worker:
+    <<: *app
+    command: ["tumblr_site", "worker"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   dbdata:

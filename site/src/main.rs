@@ -3,6 +3,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 use tumblr_site::config::Config;
+use tumblr_site::jobs::cleanup;
 use tumblr_site::jobs::limiter::{BudgetKeeper, WorkerBudget};
 use tumblr_site::jobs::privatize::PrivatizeRunner;
 use tumblr_site::jobs::runner::{RunnerConfig, run_forever};
@@ -48,6 +49,7 @@ async fn worker() -> anyhow::Result<()> {
     tokio::spawn(cancel_on_signal(shutdown.clone()));
 
     // The worker is the one process that enforces the call budget (exactly one worker may run).
+    let retention_days = config.retention_days;
     let budget = BudgetKeeper::Worker(Arc::new(WorkerBudget::new(
         pool.clone(),
         config.call_limits,
@@ -55,6 +57,14 @@ async fn worker() -> anyhow::Result<()> {
     let api =
         HttpTumblr::new(reqwest::Client::new(), Arc::new(config), pool.clone()).with_budget(budget);
     let runner = PrivatizeRunner::new(api, pool.clone());
+
+    // Delete old data once an hour.
+    let retention = std::time::Duration::from_secs(u64::from(retention_days) * 24 * 60 * 60);
+    tokio::spawn(cleanup::run_hourly(
+        pool.clone(),
+        retention,
+        shutdown.clone(),
+    ));
 
     tracing::info!("worker started");
     run_forever(pool, runner, RunnerConfig::default(), shutdown).await;
@@ -90,7 +100,12 @@ async fn serve() -> anyhow::Result<()> {
         pool,
         http: reqwest::Client::new(),
     };
-    axum::serve(listener, router(state)).await?;
+    // `with_connect_info` lets handlers see the client's address (used by the login limit).
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

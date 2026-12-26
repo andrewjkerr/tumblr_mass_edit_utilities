@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
+use sqlx::PgPool;
 
 use crate::config::Config;
 
@@ -12,6 +13,7 @@ use crate::config::Config;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    pub pool: PgPool,
 }
 
 pub fn router(state: AppState) -> Router {

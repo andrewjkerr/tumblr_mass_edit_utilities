@@ -21,8 +21,20 @@ pub fn test_config() -> Config {
     Config::from_map(&env).unwrap()
 }
 
+/// State for tests that never touch the database. The pool is "lazy": it does not connect
+/// until a query actually runs, so these tests work without Postgres.
 pub fn test_state() -> AppState {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://nobody@localhost/none")
+        .unwrap();
+    test_state_with_pool(pool)
+}
+
+/// State for tests that use a real database (e.g. from `#[sqlx::test]`).
+#[allow(dead_code)]
+pub fn test_state_with_pool(pool: sqlx::PgPool) -> AppState {
     AppState {
         config: Arc::new(test_config()),
+        pool,
     }
 }

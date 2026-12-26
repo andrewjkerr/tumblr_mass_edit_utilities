@@ -30,19 +30,26 @@ async fn main() -> anyhow::Result<()> {
             println!("worker: not implemented yet");
             Ok(())
         }
-        Command::Migrate => {
-            println!("migrate: not implemented yet");
-            Ok(())
-        }
+        Command::Migrate => migrate().await,
     }
+}
+
+async fn migrate() -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let pool = tumblr_site::db::connect(&config.database_url).await?;
+    tumblr_site::db::migrate(&pool).await?;
+    tracing::info!("migrations applied");
+    Ok(())
 }
 
 async fn serve() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %config.bind_addr, "listening");
+    let pool = tumblr_site::db::connect(&config.database_url).await?;
     let state = AppState {
         config: std::sync::Arc::new(config),
+        pool,
     };
     axum::serve(listener, router(state)).await?;
     Ok(())

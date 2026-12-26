@@ -1,0 +1,488 @@
+mod common;
+
+use axum::Router;
+use axum::extract::Path;
+use axum::http::{StatusCode, header};
+use axum::routing::get;
+use common::*;
+use serde_json::json;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use tower_sessions::Session;
+use tumblr_site::auth::session;
+use tumblr_site::db::jobs::{self, JobKind};
+use tumblr_site::db::{connections, users};
+use tumblr_site::jobs::queue::{self, EnqueueResult};
+use tumblr_site::tumblr::types::{BlogInfo, TokenSet};
+use tumblr_site::web;
+use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn test_login(session: Session, Path(id): Path<Uuid>) -> &'static str {
+    session::login(&session, id).await.unwrap();
+    "ok"
+}
+
+fn app(pool: PgPool, tumblr: Option<&MockServer>) -> Router {
+    let config = match tumblr {
+        Some(tumblr) => test_config_with(&[("TUMBLR_API_BASE", &tumblr.uri())]),
+        None => test_config(),
+    };
+    let extra = Router::new().route("/test/login/{id}", get(test_login));
+    web::build(web::routes().merge(extra), test_state_with(pool, config))
+}
+
+fn blog(name: &str) -> BlogInfo {
+    BlogInfo {
+        name: name.into(),
+        url: format!("https://{name}.tumblr.com/"),
+        primary: true,
+    }
+}
+
+async fn make_user(pool: &PgPool, name: &str, blog_name: &str) -> Uuid {
+    users::upsert_with_blogs(pool, name, &[blog(blog_name)])
+        .await
+        .unwrap()
+        .id
+}
+
+async fn login_cookie(app: &Router, user: Uuid) -> String {
+    cookie_pair(&send(app, get_req(&format!("/test/login/{user}"), None)).await)
+}
+
+/// The CSRF token the dashboard puts in its logout form.
+async fn csrf_for(app: &Router, cookie: &str) -> String {
+    let html = body_string(send(app, get_req("/dashboard", Some(cookie))).await).await;
+    let marker = r#"name="csrf" value=""#;
+    let start = html.find(marker).expect("dashboard has a csrf field") + marker.len();
+    html[start..start + html[start..].find('"').unwrap()].to_string()
+}
+
+fn form(fields: &[(&str, &str)]) -> String {
+    fields
+        .iter()
+        .map(|(k, v)| format!("{k}={}", v.replace(' ', "+")))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+async fn job_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM jobs")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn dashboard_lists_blogs_with_a_link_to_start_a_job(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(send(&app, get_req("/dashboard", Some(&cookie))).await).await;
+
+    assert!(html.contains("/blogs/alice-blog/privatize"), "{html}");
+}
+
+#[sqlx::test]
+async fn create_job_requires_typed_blog_name_to_match(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    let wrong = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("blog", "alice-blog"),
+                ("confirm", "something-else"),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(job_count(&pool).await, 0);
+
+    let right = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("blog", "alice-blog"),
+                ("confirm", "alice-blog"),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(right.status(), StatusCode::SEE_OTHER);
+    let job = jobs::latest_for_user(&pool, alice).await.unwrap().unwrap();
+    assert_eq!(
+        right.headers()[header::LOCATION],
+        format!("/jobs/{}", job.id).as_str()
+    );
+    assert_eq!(job.params["blog"], "alice-blog");
+    assert_eq!(job.params["dry_run"], false);
+}
+
+#[sqlx::test]
+async fn create_job_saves_the_tag_and_dry_run_choices(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("blog", "alice-blog"),
+                ("confirm", "alice-blog"),
+                ("tag", "old stuff"),
+                ("dry_run", "on"),
+            ]),
+        ),
+    )
+    .await;
+
+    let job = jobs::latest_for_user(&pool, alice).await.unwrap().unwrap();
+    assert_eq!(job.params["tag"], "old stuff");
+    assert_eq!(job.params["dry_run"], true);
+}
+
+#[sqlx::test]
+async fn create_job_for_blog_not_owned_is_404(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    make_user(&pool, "bob", "bob-blog").await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    // Even with the right "confirmation", someone else's blog is not found.
+    let response = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("blog", "bob-blog"),
+                ("confirm", "bob-blog"),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(job_count(&pool).await, 0);
+}
+
+#[sqlx::test]
+async fn post_without_csrf_is_403(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    csrf_for(&app, &cookie).await; // make sure the session has a token
+
+    let none = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[("blog", "alice-blog"), ("confirm", "alice-blog")]),
+        ),
+    )
+    .await;
+    let wrong = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", "nope"),
+                ("blog", "alice-blog"),
+                ("confirm", "alice-blog"),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(none.status(), StatusCode::FORBIDDEN);
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    assert_eq!(job_count(&pool).await, 0);
+}
+
+#[sqlx::test]
+async fn double_post_creates_one_job(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+    let body = form(&[
+        ("csrf", &csrf),
+        ("blog", "alice-blog"),
+        ("confirm", "alice-blog"),
+    ]);
+
+    let (first, second) = tokio::join!(
+        send(&app, post_form("/jobs", &cookie, body.clone())),
+        send(&app, post_form("/jobs", &cookie, body.clone())),
+    );
+
+    assert_eq!(job_count(&pool).await, 1);
+    // Both requests end up looking at the same job.
+    assert_eq!(first.status(), StatusCode::SEE_OTHER);
+    assert_eq!(second.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        first.headers()[header::LOCATION],
+        second.headers()[header::LOCATION]
+    );
+}
+
+async fn create_job_for(pool: &PgPool, user: Uuid, blog: &str) -> Uuid {
+    match queue::enqueue(
+        pool,
+        user,
+        JobKind::PrivatizePosts,
+        json!({"blog": blog, "dry_run": false}),
+    )
+    .await
+    .unwrap()
+    {
+        EnqueueResult::Created(job) => job.id,
+        EnqueueResult::AlreadyActive(job) => job.id,
+    }
+}
+
+#[sqlx::test]
+async fn view_other_users_job_is_404(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let bob = make_user(&pool, "bob", "bob-blog").await;
+    let bobs_job = create_job_for(&pool, bob, "bob-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let page = send(&app, get_req(&format!("/jobs/{bobs_job}"), Some(&cookie))).await;
+    let fragment = send(
+        &app,
+        get_req(&format!("/jobs/{bobs_job}/progress"), Some(&cookie)),
+    )
+    .await;
+    let missing = send(
+        &app,
+        get_req(&format!("/jobs/{}", Uuid::new_v4()), Some(&cookie)),
+    )
+    .await;
+
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    assert_eq!(fragment.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn own_job_page_shows_progress_and_polls_while_active(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let job = create_job_for(&pool, alice, "alice-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(send(&app, get_req(&format!("/jobs/{job}"), Some(&cookie))).await).await;
+
+    assert!(html.contains("alice-blog"));
+    assert!(
+        html.contains(&format!(r#"hx-get="/jobs/{job}/progress""#)),
+        "{html}"
+    );
+    assert!(html.contains("every 3s"));
+}
+
+#[sqlx::test]
+async fn progress_fragment_stops_polling_once_the_job_is_finished(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let job = create_job_for(&pool, alice, "alice-blog").await;
+    queue::finish(&pool, job, jobs::JobStatus::Done, None)
+        .await
+        .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{job}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
+
+    assert!(!html.contains("hx-trigger"), "{html}");
+    assert!(html.contains("done"));
+}
+
+#[sqlx::test]
+async fn progress_fragment_shows_waiting_message_when_budget_exhausted(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let job = create_job_for(&pool, alice, "alice-blog").await;
+    sqlx::query("UPDATE jobs SET run_after = $2 WHERE id = $1")
+        .bind(job)
+        .bind(OffsetDateTime::now_utc() + time::Duration::hours(2))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{job}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
+
+    assert!(
+        html.contains("Waiting for API budget, resumes about"),
+        "{html}"
+    );
+    assert!(html.contains("UTC"));
+}
+
+#[sqlx::test]
+async fn a_queued_job_that_is_due_shows_no_waiting_message(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let job = create_job_for(&pool, alice, "alice-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{job}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
+
+    assert!(!html.contains("Waiting for API budget"));
+}
+
+#[sqlx::test]
+async fn needs_reauth_job_shows_a_reconnect_prompt(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let job = create_job_for(&pool, alice, "alice-blog").await;
+    sqlx::query("UPDATE jobs SET status = 'needs_reauth' WHERE id = $1")
+        .bind(job)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{job}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
+
+    assert!(html.contains("/auth/login"));
+}
+
+// ---- the estimate page ----
+
+async fn store_tokens(pool: &PgPool, user: Uuid) {
+    let tokens = TokenSet {
+        access_token: "access".to_string().into(),
+        refresh_token: Some("refresh".to_string().into()),
+        expires_in_secs: 3600,
+    };
+    connections::save(pool, &TEST_TOKEN_KEY, user, &tokens)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test]
+async fn estimate_page_shows_post_count_a_labelled_estimate_and_the_warning(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/blog/alice-blog.tumblr.com/posts"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"response": {"posts": [], "total_posts": 4321}})),
+        )
+        .mount(&tumblr)
+        .await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/privatize", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_string(response).await;
+    assert!(html.contains("4321"), "{html}");
+    assert!(html.contains("estimate"));
+    assert!(html.contains("There is no undo"));
+    assert!(html.contains(r#"action="/jobs""#));
+}
+
+#[sqlx::test]
+async fn estimate_page_still_works_when_tumblr_cannot_be_reached(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>"))
+        .mount(&tumblr)
+        .await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/privatize", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_string(response).await.contains("no estimate"));
+}
+
+#[sqlx::test]
+async fn estimate_page_for_blog_not_owned_is_404(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    make_user(&pool, "bob", "bob-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/bob-blog/privatize", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn job_pages_redirect_anonymous_visitors_to_home(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let job = create_job_for(&pool, alice, "alice-blog").await;
+    let app = app(pool, None);
+
+    for uri in [
+        format!("/jobs/{job}"),
+        format!("/jobs/{job}/progress"),
+        "/blogs/alice-blog/privatize".to_string(),
+    ] {
+        let response = send(&app, get_req(&uri, None)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+        assert_eq!(response.headers()[header::LOCATION], "/");
+    }
+}

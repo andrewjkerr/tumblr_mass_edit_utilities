@@ -112,6 +112,7 @@ struct PostsResponse {
     posts: Vec<Post>,
     #[serde(default, rename = "_links")]
     links: Option<Links>,
+    total_posts: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +162,13 @@ pub trait TumblrApi: Send + Sync {
         blog: &str,
         post_id: &str,
     ) -> impl Future<Output = Result<(), TumblrError>> + Send;
+
+    /// How many posts the blog has in total.
+    fn total_posts(
+        &self,
+        user: UserId,
+        blog: &str,
+    ) -> impl Future<Output = Result<i64, TumblrError>> + Send;
 }
 
 /// The real thing: talks to Tumblr over HTTP, using (and refreshing) the user's stored tokens.
@@ -375,6 +383,26 @@ impl TumblrApi for HttpTumblr {
             posts: parsed.response.posts,
             next_page_number,
         })
+    }
+
+    async fn total_posts(&self, user: UserId, blog: &str) -> Result<i64, TumblrError> {
+        // Ask for a single post; the answer also says how many posts the blog has.
+        let url = api_url(
+            &self.cfg,
+            &format!("v2/blog/{}/posts", full_blog_name(blog)),
+        )?;
+        let parsed: Envelope<PostsResponse> = self
+            .request(user, |token| {
+                self.http
+                    .get(url.clone())
+                    .query(&[("limit", "1")])
+                    .bearer_auth(token.expose_secret())
+            })
+            .await?;
+        parsed
+            .response
+            .total_posts
+            .ok_or_else(|| TumblrError::Decode("response has no total_posts".to_string()))
     }
 
     async fn make_private(

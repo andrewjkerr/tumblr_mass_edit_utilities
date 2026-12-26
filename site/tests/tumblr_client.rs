@@ -389,3 +389,36 @@ async fn make_private_posts_state_private_form(pool: PgPool) {
 
     client.make_private(user, "alice", "123").await.unwrap();
 }
+
+#[sqlx::test]
+async fn total_posts_reads_the_blogs_post_count(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/blog/b.tumblr.com/posts"))
+        .and(query_param("limit", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"response": {"posts": [], "total_posts": 1234}})),
+        )
+        .mount(&tumblr)
+        .await;
+    let (client, user) = setup(pool, &tumblr, 3600).await;
+
+    assert_eq!(client.total_posts(user, "b").await.unwrap(), 1234);
+}
+
+#[sqlx::test]
+async fn total_posts_with_no_count_in_the_answer_is_a_decode_error_not_a_panic(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/blog/b.tumblr.com/posts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response": {"posts": []}})))
+        .mount(&tumblr)
+        .await;
+    let (client, user) = setup(pool, &tumblr, 3600).await;
+
+    assert!(matches!(
+        client.total_posts(user, "b").await,
+        Err(TumblrError::Decode(_))
+    ));
+}

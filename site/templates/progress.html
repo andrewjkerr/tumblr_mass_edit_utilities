@@ -1,0 +1,18 @@
+<div id="progress"{% if v.active %} hx-get="/jobs/{{ v.id }}/progress" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  <p><strong>Status:</strong> {{ v.status_label }}{% if v.dry_run %} (dry run: nothing is changed){% endif %}</p>
+  {% if let Some(until) = v.waiting_until %}
+  <p>Waiting for API budget, resumes about {{ until }}.</p>
+  {% endif %}
+  <p>Pages checked: {{ v.pages }}</p>
+  {% if v.dry_run %}
+  <p>Posts that would be made private: {{ v.would_change }}</p>
+  {% else %}
+  <p>Posts made private: {{ v.changed }}</p>
+  {% endif %}
+  {% if v.needs_reauth %}
+  <p class="banner">Tumblr needs you to log in again before this can continue. <a href="/auth/login">Reconnect Tumblr</a></p>
+  {% endif %}
+  {% if let Some(error) = v.last_error %}
+  <p>Last problem: {{ error }}</p>
+  {% endif %}
+</div>

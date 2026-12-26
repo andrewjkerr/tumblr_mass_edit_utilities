@@ -9,6 +9,7 @@ use sqlx::PgPool;
 use crate::auth::{login, session};
 use crate::config::Config;
 
+pub mod jobs_routes;
 pub mod pages;
 
 /// State shared by every request handler. It is cloned for each request, so anything big
@@ -32,6 +33,10 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login", get(login::login))
         .route("/auth/callback", get(login::callback))
         .route("/auth/logout", post(session::logout))
+        .route("/blogs/{name}/privatize", get(jobs_routes::privatize_form))
+        .route("/jobs", post(jobs_routes::create))
+        .route("/jobs/{id}", get(jobs_routes::show))
+        .route("/jobs/{id}/progress", get(jobs_routes::progress))
 }
 
 /// Wrap routes in the session middleware and attach the shared state.

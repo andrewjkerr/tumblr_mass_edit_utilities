@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 use tumblr_site::config::Config;
-use tumblr_site::db::jobs::Job;
-use tumblr_site::jobs::runner::{JobKindRunner, RunnerConfig, StepOutcome, run_forever};
+use tumblr_site::jobs::limiter::{BudgetKeeper, WorkerBudget};
+use tumblr_site::jobs::privatize::PrivatizeRunner;
+use tumblr_site::jobs::runner::{RunnerConfig, run_forever};
+use tumblr_site::tumblr::client::HttpTumblr;
 use tumblr_site::web::{AppState, router};
 
 /// One binary, three jobs: `serve` the website, run the background `worker`, or `migrate`
@@ -43,19 +47,18 @@ async fn worker() -> anyhow::Result<()> {
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
 
+    // The worker is the one process that enforces the call budget (exactly one worker may run).
+    let budget = BudgetKeeper::Worker(Arc::new(WorkerBudget::new(
+        pool.clone(),
+        config.call_limits,
+    )));
+    let api =
+        HttpTumblr::new(reqwest::Client::new(), Arc::new(config), pool.clone()).with_budget(budget);
+    let runner = PrivatizeRunner::new(api, pool.clone());
+
     tracing::info!("worker started");
-    run_forever(pool, PlaceholderRunner, RunnerConfig::default(), shutdown).await;
+    run_forever(pool, runner, RunnerConfig::default(), shutdown).await;
     Ok(())
-}
-
-/// Stands in until the real PrivatizePosts runner exists: it just marks every job done.
-struct PlaceholderRunner;
-
-impl JobKindRunner for PlaceholderRunner {
-    async fn run_step(&self, job: &Job) -> anyhow::Result<StepOutcome> {
-        tracing::warn!(job = %job.id, "placeholder runner: marking job done without doing anything");
-        Ok(StepOutcome::Done)
-    }
 }
 
 async fn cancel_on_signal(shutdown: CancellationToken) {

@@ -8,6 +8,8 @@ use base64::engine::general_purpose::STANDARD;
 use secrecy::SecretString;
 use url::Url;
 
+use crate::jobs::limiter::Limits;
+
 /// Everything the app needs to know about its environment.
 ///
 /// `Debug` is written by hand (below) so that printing a `Config` can never leak a secret.
@@ -29,6 +31,8 @@ pub struct Config {
     pub tumblr_api_base: Url,
     /// Send a PKCE challenge with the login request (turned off if Tumblr rejects it).
     pub use_pkce: bool,
+    /// How many Tumblr calls the site may make (see `jobs::limiter`).
+    pub call_limits: Limits,
 }
 
 /// Why loading the configuration failed. `thiserror` writes the `Display` impl from the
@@ -104,6 +108,21 @@ impl Config {
             }
         };
 
+        let defaults = Limits::default();
+        let limit = |name: &'static str, default: u32| -> Result<u32, ConfigError> {
+            match vars.get(name) {
+                None => Ok(default),
+                Some(raw) => raw
+                    .parse()
+                    .map_err(|_| invalid(name, format!("not a whole number: {raw}"))),
+            }
+        };
+        let call_limits = Limits {
+            hourly: limit("HOURLY_CALL_LIMIT", defaults.hourly)?,
+            daily: limit("DAILY_CALL_LIMIT", defaults.daily)?,
+            per_user_daily: limit("PER_USER_DAILY_CALL_LIMIT", defaults.per_user_daily)?,
+        };
+
         Ok(Config {
             database_url: get("DATABASE_URL")?.clone(),
             bind_addr,
@@ -116,6 +135,7 @@ impl Config {
             tumblr_authorize_url,
             tumblr_api_base,
             use_pkce,
+            call_limits,
         })
     }
 }
@@ -232,5 +252,48 @@ mod tests {
             config.redirect_uri(),
             "https://example.ts.net/auth/callback"
         );
+    }
+
+    #[test]
+    fn call_limits_default_to_headroom_below_tumblrs_limits() {
+        let config = Config::from_map(&base_env()).unwrap();
+        assert_eq!(
+            config.call_limits,
+            Limits {
+                hourly: 900,
+                daily: 4500,
+                per_user_daily: 1500
+            }
+        );
+    }
+
+    #[test]
+    fn call_limits_can_be_overridden() {
+        let mut env = base_env();
+        env.insert("HOURLY_CALL_LIMIT".into(), "100".into());
+        env.insert("DAILY_CALL_LIMIT".into(), "2000".into());
+        env.insert("PER_USER_DAILY_CALL_LIMIT".into(), "500".into());
+        let config = Config::from_map(&env).unwrap();
+        assert_eq!(
+            config.call_limits,
+            Limits {
+                hourly: 100,
+                daily: 2000,
+                per_user_daily: 500
+            }
+        );
+    }
+
+    #[test]
+    fn call_limits_must_be_whole_numbers() {
+        let mut env = base_env();
+        env.insert("DAILY_CALL_LIMIT".into(), "lots".into());
+        assert!(matches!(
+            Config::from_map(&env),
+            Err(ConfigError::Invalid {
+                name: "DAILY_CALL_LIMIT",
+                ..
+            })
+        ));
     }
 }

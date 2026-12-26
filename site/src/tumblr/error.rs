@@ -14,6 +14,12 @@ pub enum TumblrError {
     /// We couldn't reach Tumblr at all.
     #[error("network error talking to Tumblr: {0}")]
     Network(#[from] reqwest::Error),
+    /// Our own call budget is used up (see `jobs::limiter`); nothing was sent to Tumblr.
+    #[error("API call budget used up; try again at {retry_at} ({reason})")]
+    BudgetExhausted {
+        retry_at: time::OffsetDateTime,
+        reason: String,
+    },
     /// We could not read or write the user's stored tokens (database or decryption problem).
     #[error("could not use stored Tumblr tokens: {0}")]
     Storage(String),

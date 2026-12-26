@@ -188,6 +188,31 @@ async fn callback_with_allowed_user_creates_user_blogs_and_encrypted_connection_
 }
 
 #[sqlx::test]
+async fn a_successful_login_counts_its_two_tumblr_calls_in_the_site_total(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    mount_token_endpoint(&tumblr, token_response(), 1).await;
+    mount_user_info(&tumblr, "alice").await;
+    let app = app(pool.clone(), &tumblr);
+    let (cookie, state) = start_login(&app).await;
+
+    send(
+        &app,
+        get_req(
+            &format!("/auth/callback?code=c&state={state}"),
+            Some(&cookie),
+        ),
+    )
+    .await;
+
+    // token exchange + user info, both before we knew who the user was
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM api_calls WHERE user_id IS NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(calls, 2);
+}
+
+#[sqlx::test]
 async fn callback_with_user_not_on_allowlist_shows_not_invited_and_stores_nothing(pool: PgPool) {
     let tumblr = MockServer::start().await;
     mount_token_endpoint(&tumblr, token_response(), 1).await;

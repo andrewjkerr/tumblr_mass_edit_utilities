@@ -15,13 +15,21 @@ use sha2::{Digest, Sha256};
 use tower_sessions::Session;
 
 use crate::auth::{allowlist, csrf, random_token, session as auth_session};
-use crate::db::{connections, users};
+use crate::db::{api_calls, connections, users};
 use crate::tumblr::{client, oauth};
 use crate::web::AppState;
 use crate::web::pages::error_page;
 
 const OAUTH_STATE_KEY: &str = "oauth_state";
 const OAUTH_VERIFIER_KEY: &str = "oauth_verifier";
+
+/// Login talks to Tumblr before we know who the user is, so these calls are counted against
+/// the site's total only.
+async fn record_call(state: &AppState) {
+    if let Err(err) = api_calls::record(&state.pool, None).await {
+        tracing::error!(%err, "could not record an API call");
+    }
+}
 
 fn server_error() -> Response {
     error_page(
@@ -106,6 +114,7 @@ pub async fn callback(
         )
     };
 
+    record_call(&state).await;
     let tokens =
         match oauth::exchange_code(&state.http, &state.config, &code, verifier.as_deref()).await {
             Ok(tokens) => tokens,
@@ -114,6 +123,7 @@ pub async fn callback(
                 return bad_gateway();
             }
         };
+    record_call(&state).await;
     let info = match client::fetch_user_info(&state.http, &state.config, &tokens.access_token).await
     {
         Ok(info) => info,

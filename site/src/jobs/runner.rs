@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::db::jobs::{Job, JobStatus};
 use crate::jobs::queue;
+use crate::tumblr::error::TumblrError;
 
 /// How a step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,24 @@ pub enum StepOutcome {
     NeedsReauth,
     /// Something went wrong that might work next time. The text is kept as the job's error.
     Retry(String),
+}
+
+impl From<&TumblrError> for StepOutcome {
+    /// What a job should do next, given how a Tumblr call failed.
+    fn from(error: &TumblrError) -> StepOutcome {
+        match error {
+            // Tumblr no longer accepts this user's tokens: they have to log in again.
+            TumblrError::Unauthorized => StepOutcome::NeedsReauth,
+            // Tumblr said slow down; its limits are per hour, so come back later.
+            TumblrError::RateLimited => {
+                StepOutcome::WaitUntil(OffsetDateTime::now_utc() + time::Duration::hours(1))
+            }
+            // Our own budget is used up: come back when it has room again.
+            TumblrError::BudgetExhausted { retry_at, .. } => StepOutcome::WaitUntil(*retry_at),
+            // Anything else might be temporary: try again with a delay.
+            other => StepOutcome::Retry(other.to_string()),
+        }
+    }
 }
 
 /// Something that knows how to do one step of a kind of job.

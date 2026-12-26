@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use url::Url;
 
 use crate::db::connections::{self, StoredConnection};
+use crate::jobs::limiter::{Budget, BudgetKeeper, BudgetWait, RecordOnlyBudget};
 use crate::tumblr::oauth;
 use crate::tumblr::types::{BlogInfo, Post, PostsPage, PostsQuery, UserId, UserInfo};
 
@@ -168,11 +169,26 @@ pub struct HttpTumblr {
     http: Client,
     cfg: Arc<Config>,
     pool: PgPool,
+    budget: BudgetKeeper,
 }
 
 impl HttpTumblr {
+    /// By default every call is only *counted* (what the web process wants). The worker uses
+    /// [`HttpTumblr::with_budget`] to switch on enforcement.
     pub fn new(http: Client, cfg: Arc<Config>, pool: PgPool) -> Self {
-        HttpTumblr { http, cfg, pool }
+        let budget = BudgetKeeper::RecordOnly(RecordOnlyBudget::new(pool.clone()));
+        HttpTumblr {
+            http,
+            cfg,
+            pool,
+            budget,
+        }
+    }
+
+    /// Use a different call budget (the worker passes its enforcing one).
+    pub fn with_budget(mut self, budget: BudgetKeeper) -> Self {
+        self.budget = budget;
+        self
     }
 }
 
@@ -183,6 +199,15 @@ fn needs_refresh(connection: &StoredConnection, rejected: Option<&SecretString>)
     let was_rejected =
         rejected.is_some_and(|r| r.expose_secret() == connection.access_token.expose_secret());
     expiring || was_rejected
+}
+
+impl From<BudgetWait> for TumblrError {
+    fn from(wait: BudgetWait) -> TumblrError {
+        TumblrError::BudgetExhausted {
+            retry_at: wait.retry_at,
+            reason: format!("{:?}", wait.reason),
+        }
+    }
 }
 
 fn storage_error(err: impl std::fmt::Display) -> TumblrError {
@@ -231,6 +256,9 @@ impl HttpTumblr {
             ));
         }
 
+        // The refresh is a call to Tumblr like any other, so it is counted too. (If we are
+        // out of budget, dropping `lock` here rolls back and nothing is lost.)
+        self.budget.acquire(Some(user)).await?;
         match oauth::refresh(&self.http, &self.cfg, &current.refresh_token).await {
             Ok(tokens) => {
                 lock.save_tokens(&tokens).await.map_err(storage_error)?;
@@ -258,10 +286,24 @@ impl HttpTumblr {
         user: UserId,
         build: impl Fn(&SecretString) -> reqwest::RequestBuilder,
     ) -> Result<T, TumblrError> {
+        let result = self.request_with_retry(user, build).await;
+        if matches!(result, Err(TumblrError::RateLimited)) {
+            self.budget.note_rate_limited();
+        }
+        result
+    }
+
+    async fn request_with_retry<T: serde::de::DeserializeOwned>(
+        &self,
+        user: UserId,
+        build: impl Fn(&SecretString) -> reqwest::RequestBuilder,
+    ) -> Result<T, TumblrError> {
         let token = self.access_token(user, None).await?;
+        self.budget.acquire(Some(user)).await?;
         match read_json(build(&token).send().await?).await {
             Err(TumblrError::Unauthorized) => {
                 let fresh = self.access_token(user, Some(&token)).await?;
+                self.budget.acquire(Some(user)).await?;
                 match read_json(build(&fresh).send().await?).await {
                     Err(TumblrError::Unauthorized) => {
                         connections::mark_needs_reauth(&self.pool, user)

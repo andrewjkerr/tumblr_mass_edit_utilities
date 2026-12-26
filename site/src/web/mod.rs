@@ -1,0 +1,25 @@
+//! The HTTP side of the app: shared state and the router.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::routing::get;
+
+use crate::config::Config;
+
+/// State shared by every request handler. It is cloned for each request, so anything big
+/// lives behind an `Arc` (a cheap, reference-counted pointer).
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<Config>,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .with_state(state)
+}
+
+async fn healthz() -> &'static str {
+    "ok"
+}

@@ -10,7 +10,7 @@
 {% for job in jobs %}
   <li>
     <div>
-      <div><a href="/jobs/{{ job.id }}"><strong>{{ job.blog }}</strong></a> <span class="pill small outline">{{ job.kind_label }}</span> <span class="pill small">{{ job.status_label }}</span></div>
+      <div><a href="/jobs/{{ job.id }}"><strong>{{ job.blog }}</strong></a> <span class="pill small {{ job.kind_class }}">{{ job.kind_label }}</span> <span class="pill small">{{ job.status_label }}</span></div>
       <div class="note">{{ job.result }} · {{ job.when }}</div>
     </div>
     <a href="/jobs/{{ job.id }}">View</a>

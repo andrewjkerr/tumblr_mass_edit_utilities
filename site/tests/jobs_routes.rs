@@ -1347,3 +1347,26 @@ async fn a_restore_job_page_says_restored_and_offers_no_undo(pool: PgPool) {
     assert!(list.contains("Undo"), "{list}");
     assert!(list.contains("2 posts restored"), "{list}");
 }
+
+#[sqlx::test]
+async fn live_runs_dry_runs_and_undos_get_different_pill_styles(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    finished_dry_run(&pool, alice, "done", &["11"]).await;
+    live_job_that_changed(&pool, alice, "done", &["11"]).await;
+    sqlx::query(
+        "INSERT INTO jobs (user_id, kind, params, status) VALUES ($1, 'restore_posts', $2, 'done')",
+    )
+    .bind(alice)
+    .bind(json!({"blog": "alice-blog", "undo_of": Uuid::new_v4()}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(send(&app, get_req("/jobs", Some(&cookie))).await).await;
+
+    assert!(html.contains(r#"pill small outline">Dry run"#), "{html}");
+    assert!(html.contains(r#"pill small live">Live run"#), "{html}");
+    assert!(html.contains(r#"pill small undo">Undo"#), "{html}");
+}

@@ -742,6 +742,8 @@ pub struct JobSummary {
     pub blog: String,
     /// "Dry run" or "Live run".
     pub kind_label: &'static str,
+    /// Extra pill styling, so live runs and undos stand out from dry runs.
+    pub kind_class: &'static str,
     pub status_label: String,
     /// "14 posts changed" (live run) or "2 posts found" (dry run).
     pub result: String,
@@ -774,6 +776,11 @@ pub fn summarize(job: &Job) -> JobSummary {
             (JobKind::RestorePosts, _) => "Undo",
             (_, true) => "Dry run",
             (_, false) => "Live run",
+        },
+        kind_class: match (job.kind, dry_run) {
+            (JobKind::RestorePosts, _) => "undo",
+            (_, true) => "outline",
+            (_, false) => "live",
         },
         status_label: status_label(job.status).to_string(),
         result: if job.kind == JobKind::RestorePosts {

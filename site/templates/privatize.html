@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Make posts private{% endblock %}
+{% block banner %}{% include "reauth_banner.html" %}{% endblock %}
+{% block content %}
+<h1>Make posts private: {{ blog }}</h1>
+{% if !edits_enabled %}
+<p class="banner">Live edits are off. Dry runs still work: they count what would change and edit nothing.</p>
+{% endif %}
+{% if let Some(job_id) = active_job %}
+<p class="banner">You already have a job in progress. <a href="/jobs/{{ job_id }}">View it</a></p>
+{% endif %}
+<p class="banner"><strong>Posts become private on Tumblr.</strong></p>
+<p>Only published posts change. Pinned posts, drafts, queued posts and anything from 2007 or earlier are skipped.</p>
+{% if let Some(total) = total_posts %}
+<p>This blog has <strong>{{ total }}</strong> posts.</p>
+{% if let Some(estimate) = estimate_text %}
+<p>Estimated time: {{ estimate }}, depending on Tumblr's rate limits.</p>
+{% endif %}
+{% else %}
+<p>Couldn't count this blog's posts, so there is no time estimate.</p>
+{% endif %}
+<form method="post" action="/jobs">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="blog" value="{{ blog }}">
+  <p><label>Only posts with this tag (optional): <input type="text" name="tag"></label></p>
+  <p><label class="check"><input type="checkbox" name="dry_run" value="on" id="dry-run"> Dry run (count only, change nothing)</label></p>
+  <p><label>Type <code>{{ blog }}</code> to confirm: <input type="text" name="confirm" autocomplete="off"></label></p>
+  <div class="actions"><button type="submit" id="start-button">Make posts private</button> <a href="/dashboard">Cancel</a></div>
+</form>
+<script>
+  // The button says what it will do.
+  (function () {
+    var box = document.getElementById('dry-run');
+    var button = document.getElementById('start-button');
+    function update() { button.textContent = box.checked ? 'Start dry run' : 'Make posts private'; }
+    box.addEventListener('change', update);
+    update();
+  })();
+</script>
+{% endblock %}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT refresh_token_enc FROM tumblr_connections WHERE user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_token_enc",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "tumblr_connections",
+            "name": "refresh_token_enc"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "21304dbd1e47615869d65347408bbac83a0239d644ded90039b73bfe5d5cdd99"
+}

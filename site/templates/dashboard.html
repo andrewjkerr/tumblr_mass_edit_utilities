@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block banner %}{% include "reauth_banner.html" %}{% endblock %}
+{% block content %}
+<h1>Hello, {{ tumblr_name }}</h1>
+{% if let Some(last) = last_job %}
+<section class="lastjob" aria-label="Last job">
+  <div class="lastjob-main">
+    <div class="lastjob-title"><span class="eyebrow">Last job</span> <a href="/jobs/{{ last.summary.id }}"><strong>{{ last.summary.blog }}</strong></a> <span class="pill small {{ last.summary.kind_class }}">{{ last.summary.kind_label }}</span> <span class="pill small">{{ last.summary.status_label }}</span></div>
+    <div class="note">{{ last.summary.result }} · {{ last.summary.when }}</div>
+  </div>
+  <div class="lastjob-actions">
+    {% if last.can_review %}<a class="btn small" href="/jobs/{{ last.summary.id }}">Review</a>{% endif %}
+    <a href="/jobs">All jobs</a>
+  </div>
+</section>
+{% endif %}
+<h2>Your blogs</h2>
+<ul class="blogs">
+{% for blog in blogs %}
+  <li>
+    <span class="who">
+      <span class="avatar"><img data-src="/blogs/{{ blog }}/avatar" alt="" width="48" height="48"></span>
+      <span class="name">{{ blog }}</span>
+    </span>
+    <a class="btn" href="/blogs/{{ blog }}/privatize">Make posts private</a></li>
+{% endfor %}
+</ul>
+<div class="danger-zone">
+<h2>Delete my data</h2>
+<form method="post" action="/account/delete">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p>Deletes your account, saved Tumblr login, jobs and change log. Posts already made private stay private.</p>
+  <p><label>Type your Tumblr username (<code>{{ tumblr_name }}</code>) to confirm: <input type="text" name="confirm" autocomplete="off"></label></p>
+  <button class="danger" type="submit">Delete my data</button>
+</form>
+</div>
+<form method="post" action="/auth/logout">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="actions"><button class="secondary" type="submit">Log out</button></div>
+</form>
+<script>
+  // Load each avatar through our own address (it uses your Tumblr login, so private blogs work).
+  // Private blogs come back flagged and get a lock badge; a blog with no picture gets a plain lock.
+  document.querySelectorAll('.avatar img[data-src]').forEach(function (img) {
+    var box = img.parentNode;
+    fetch(img.dataset.src, { credentials: 'same-origin' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('no avatar');
+        if (r.headers.get('x-blog-private') === '1') box.classList.add('private');
+        return r.blob();
+      })
+      .then(function (blob) { img.src = URL.createObjectURL(blob); })
+      .catch(function () { box.classList.add('locked'); img.remove(); });
+  });
+</script>
+{% endblock %}

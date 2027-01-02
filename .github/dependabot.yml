@@ -9,3 +9,7 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "monthly"
+  - package-ecosystem: "cargo"
+    directory: "/site" # The Rust web app
+    schedule:
+      interval: "monthly"

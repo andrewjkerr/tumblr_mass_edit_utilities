@@ -1,0 +1,22 @@
+<ul class="posts">
+{% for p in v.posts %}
+  <li>
+  {% if v.active %}
+    <div class="check">
+      <span class="post-body">
+        <span class="post-text">{% if p.summary.is_empty() %}<em>(no text)</em>{% else %}{{ p.summary }}{% endif %}</span>
+        <span class="post-meta">{{ p.date }}{% for tag in p.tags %} <span class="tag">#{{ tag }}</span>{% endfor %} · <a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">view</a></span>
+      </span>
+    </div>
+  {% else %}
+    <label class="check">
+      <input type="checkbox" name="post" value="{{ p.id }}" checked>
+      <span class="post-body">
+        <span class="post-text">{% if p.summary.is_empty() %}<em>(no text)</em>{% else %}{{ p.summary }}{% endif %}</span>
+        <span class="post-meta">{{ p.date }}{% for tag in p.tags %} <span class="tag">#{{ tag }}</span>{% endfor %} · <a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">view</a></span>
+      </span>
+    </label>
+  {% endif %}
+  </li>
+{% endfor %}
+</ul>

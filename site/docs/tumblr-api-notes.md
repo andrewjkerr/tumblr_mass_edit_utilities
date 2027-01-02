@@ -16,12 +16,16 @@ How: register a development Tumblr app with redirect URL `<BASE_URL>/auth/callba
 (`BASE_URL` = the `tailscale serve` HTTPS address), set the env vars in `.env`, run
 `cargo run -- migrate && cargo run -- serve`, open the site and click "Log in with Tumblr".
 
-- [ ] Does Tumblr's app registration accept the tailnet HTTPS URL as the redirect URL?
-      If not, try in order: `tailscale funnel`, a real domain, `localhost` (dev only).
-- [ ] Does Tumblr accept the PKCE `code_challenge` (S256)? If login fails because of it, set `USE_PKCE=false`.
+- [x] Redirect URL (checked 2027-01-01): `http://localhost:3001/auth/callback` is accepted and
+      a full login works, with `BASE_URL=http://localhost:3001`. The tailnet HTTPS URL was
+      **not tried**. `BASE_URL` must equal the registered URL exactly, and the session cookie
+      is `Secure`, so use Chrome or Firefox for localhost (Safari refuses it over plain HTTP).
+- [x] PKCE (checked 2027-01-01): login succeeds with `USE_PKCE=true` (the default), so Tumblr
+      accepts the `code_challenge` (S256). Not checked: whether it is *required*.
 - [ ] Does the refresh response contain a *new* refresh token each time (rotation)? The code
       stores whatever comes back either way.
-- [ ] Does `GET /v2/user/info` return `name` and `blogs[]` with `name`, `url`, `primary` as the code expects?
+- [x] `GET /v2/user/info` (checked 2027-01-01): the login completes and the blog list is
+      stored, so `name` and `blogs[]` with `name`, `url`, `primary` decode as expected.
 
 ## To verify before running PrivatizePosts on any real blog (needs a throwaway blog)
 

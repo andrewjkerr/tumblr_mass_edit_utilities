@@ -94,10 +94,16 @@ async fn each_blog_on_the_dashboard_shows_its_avatar(pool: PgPool) {
 
     let html = body_string(send(&app, get_req("/dashboard", Some(&cookie))).await).await;
 
-    assert!(html.contains(r#"src="/blogs/alice-blog/avatar""#), "{html}");
+    assert!(
+        html.contains(r#"data-src="/blogs/alice-blog/avatar""#),
+        "{html}"
+    );
     // Private blogs have no public avatar; a failed image turns into a lock.
     assert!(html.contains("classList.add('locked')"), "{html}");
     assert!(html.contains(".avatar.locked::after"), "{html}");
+    // Private blogs keep their picture and get a lock badge on top of it.
+    assert!(html.contains("classList.add('private')"), "{html}");
+    assert!(html.contains(".avatar.private::after"), "{html}");
 }
 
 #[sqlx::test]
@@ -653,4 +659,57 @@ async fn the_avatar_needs_a_login(pool: PgPool) {
     let response = send(&app, get_req("/blogs/alice-blog/avatar", None)).await;
 
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+/// Tumblr answers a request that carries a token with the picture, and one that does not
+/// (`public`) with the picture only if the blog is public.
+async fn mount_avatar(tumblr: &MockServer, public: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path("/v2/blog/alice-blog.tumblr.com/avatar/96"))
+        .and(wiremock::matchers::header("authorization", "Bearer access"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(PNG, "image/png"))
+        .with_priority(1)
+        .mount(tumblr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/blog/alice-blog.tumblr.com/avatar/96"))
+        .respond_with(public)
+        .with_priority(5)
+        .mount(tumblr)
+        .await;
+}
+
+#[sqlx::test]
+async fn a_blog_whose_public_avatar_is_refused_is_marked_private(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    mount_avatar(&tumblr, ResponseTemplate::new(420)).await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-blog-private"], "1");
+    assert_eq!(raw_body(response).await, PNG);
+}
+
+#[sqlx::test]
+async fn a_blog_with_a_public_avatar_is_not_marked_private(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    mount_avatar(
+        &tumblr,
+        ResponseTemplate::new(200).set_body_raw(PNG, "image/png"),
+    )
+    .await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("x-blog-private").is_none());
 }

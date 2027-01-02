@@ -65,19 +65,29 @@ pub async fn avatar(
         state.pool.clone(),
     );
     match api.avatar(user.id, &blog.name, 96).await {
-        Ok(avatar) => (
-            [
-                (header::CONTENT_TYPE, avatar.content_type),
-                // The picture is for this user only, but the browser may keep it for a day.
-                (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
-                (
-                    header::HeaderName::from_static("x-content-type-options"),
-                    "nosniff".to_string(),
-                ),
-            ],
-            avatar.bytes,
-        )
-            .into_response(),
+        Ok(avatar) => {
+            // A private blog keeps its picture; the page puts a lock on it.
+            let private = !api.avatar_is_public(&blog.name).await;
+            let mut response = (
+                [
+                    (header::CONTENT_TYPE, avatar.content_type),
+                    // The picture is for this user only, but the browser may keep it for a day.
+                    (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+                    (
+                        header::HeaderName::from_static("x-content-type-options"),
+                        "nosniff".to_string(),
+                    ),
+                ],
+                avatar.bytes,
+            )
+                .into_response();
+            if private {
+                response
+                    .headers_mut()
+                    .insert("x-blog-private", header::HeaderValue::from_static("1"));
+            }
+            response
+        }
         Err(err) => {
             tracing::debug!(%err, blog = %blog.name, "no avatar");
             StatusCode::NOT_FOUND.into_response()

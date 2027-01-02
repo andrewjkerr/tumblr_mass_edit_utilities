@@ -423,6 +423,25 @@ impl HttpTumblr {
     }
 }
 
+impl HttpTumblr {
+    /// Does Tumblr give the blog's avatar to someone who is not logged in? Private blogs
+    /// refuse (with a 420). If we cannot tell (network trouble), the answer is "yes", so a
+    /// blog is never marked private by mistake. No token is sent, so this uses none of the
+    /// user's access.
+    pub async fn avatar_is_public(&self, blog: &str) -> bool {
+        let Ok(url) = api_url(
+            &self.cfg,
+            &format!("v2/blog/{}/avatar/96", full_blog_name(blog)),
+        ) else {
+            return true;
+        };
+        match self.http.get(url).send().await {
+            Ok(response) => response.status().is_success(),
+            Err(_) => true,
+        }
+    }
+}
+
 impl TumblrApi for HttpTumblr {
     async fn user_info(&self, user: UserId) -> Result<UserInfo, TumblrError> {
         let url = api_url(&self.cfg, "v2/user/info")?;

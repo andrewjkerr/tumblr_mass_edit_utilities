@@ -87,6 +87,20 @@ async fn dashboard_lists_blogs_with_a_link_to_start_a_job(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn each_blog_on_the_dashboard_shows_its_avatar(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(send(&app, get_req("/dashboard", Some(&cookie))).await).await;
+
+    assert!(
+        html.contains("https://api.tumblr.com/v2/blog/alice-blog.tumblr.com/avatar/96"),
+        "{html}"
+    );
+}
+
+#[sqlx::test]
 async fn create_job_requires_typed_blog_name_to_match(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let app = app(pool.clone(), None);

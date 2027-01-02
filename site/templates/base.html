@@ -65,6 +65,8 @@
     .blogs .name { font-weight: 700; overflow-wrap: anywhere; }
     .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .avatar { flex: none; width: 48px; height: 48px; border-radius: 50%; overflow: hidden; background: var(--blue); box-shadow: 0 0 0 2px var(--line); }
+    .avatar.locked { display: flex; align-items: center; justify-content: center; background: var(--code); }
+    .avatar.locked::after { content: "\1F512"; font-size: 1.4rem; line-height: 1; }
     .avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .danger-zone { margin-top: 2.5em; padding-top: 1em; border-top: 1px solid var(--line); }
     .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 1.2em; align-items: center; }

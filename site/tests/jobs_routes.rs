@@ -98,6 +98,9 @@ async fn each_blog_on_the_dashboard_shows_its_avatar(pool: PgPool) {
         html.contains("https://api.tumblr.com/v2/blog/alice-blog.tumblr.com/avatar/96"),
         "{html}"
     );
+    // Private blogs have no public avatar; a failed image turns into a lock.
+    assert!(html.contains("classList.add('locked')"), "{html}");
+    assert!(html.contains(".avatar.locked::after"), "{html}");
 }
 
 #[sqlx::test]

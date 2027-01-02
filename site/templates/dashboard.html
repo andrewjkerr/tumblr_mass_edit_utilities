@@ -11,7 +11,7 @@
 {% for blog in blogs %}
   <li>
     <span class="who">
-      <span class="avatar"><img src="https://api.tumblr.com/v2/blog/{{ blog }}.tumblr.com/avatar/96" alt="" width="48" height="48" loading="lazy" onerror="this.remove()"></span>
+      <span class="avatar"><img src="https://api.tumblr.com/v2/blog/{{ blog }}.tumblr.com/avatar/96" alt="" width="48" height="48" loading="lazy" onerror="this.parentNode.classList.add('locked');this.remove()"></span>
       <span class="name">{{ blog }}</span>
     </span>
     <a class="btn" href="/blogs/{{ blog }}/privatize">Make posts private</a></li>

@@ -20,6 +20,9 @@
   {% if let Some(error) = v.last_error %}
   <p class="error">Last problem: {{ error }}</p>
   {% endif %}
+  {% if v.can_review %}
+  <p class="actions"><a class="btn" href="/jobs/{{ v.id }}/review">Review these posts</a></p>
+  {% endif %}
   {% if v.can_pause %}
   <form class="inline" method="post" action="/jobs/{{ v.id }}/pause"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button class="secondary" type="submit">Pause</button></form>
   {% endif %}

@@ -51,6 +51,11 @@ pub struct Post {
     pub is_pinned: bool,
     /// Tumblr's format: `"2020-01-01 12:00:00 GMT"`.
     pub date: String,
+    /// A short piece of the post's text, for showing the post in a list.
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// Which page of a blog's posts to fetch.

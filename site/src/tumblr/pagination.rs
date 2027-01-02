@@ -85,6 +85,8 @@ pub enum Next {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageDecision {
     pub post_ids: Vec<String>,
+    /// The same posts as `post_ids`, in full (for showing them to the user).
+    pub posts: Vec<Post>,
     pub next: Next,
 }
 
@@ -110,6 +112,7 @@ impl PagingState {
 pub fn next_decision(state: &PagingState, page: &PostsPage) -> PageDecision {
     let stop = |reason| PageDecision {
         post_ids: vec![],
+        posts: vec![],
         next: Next::Stop(reason),
     };
 
@@ -125,12 +128,13 @@ pub fn next_decision(state: &PagingState, page: &PostsPage) -> PageDecision {
         return stop(StopReason::NoPosts);
     }
 
-    let post_ids: Vec<String> = page
+    let posts: Vec<Post> = page
         .posts
         .iter()
         .filter(|post| eligible(post))
-        .map(|post| post.id.clone())
+        .cloned()
         .collect();
+    let post_ids: Vec<String> = posts.iter().map(|post| post.id.clone()).collect();
 
     let consecutive_empty = if post_ids.is_empty() {
         state.consecutive_empty + 1
@@ -170,7 +174,11 @@ pub fn next_decision(state: &PagingState, page: &PostsPage) -> PageDecision {
         }),
         None => Next::Stop(StopReason::NoNextPage),
     };
-    PageDecision { post_ids, next }
+    PageDecision {
+        post_ids,
+        posts,
+        next,
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +193,8 @@ mod tests {
             state,
             is_pinned: pinned,
             date: date.into(),
+            summary: String::new(),
+            tags: vec![],
         }
     }
 
@@ -265,9 +275,22 @@ mod tests {
             decision,
             PageDecision {
                 post_ids: vec![],
+                posts: vec![],
                 next: Next::Stop(StopReason::NoPosts)
             }
         );
+    }
+
+    #[test]
+    fn decision_carries_the_eligible_posts_in_full() {
+        let posts = vec![
+            published("1", NORMAL),
+            post("2", PostState::Private, false, NORMAL),
+        ];
+        let decision = next_decision(&start_page_number(), &page(posts, None));
+        assert_eq!(decision.posts.len(), 1);
+        assert_eq!(decision.posts[0].id, "1");
+        assert_eq!(decision.posts[0].summary, "");
     }
 
     #[test]
@@ -354,6 +377,7 @@ mod tests {
             decision,
             PageDecision {
                 post_ids: vec![],
+                posts: vec![],
                 next: Next::Stop(StopReason::MaxPages)
             }
         );
@@ -375,6 +399,7 @@ mod tests {
             decision,
             PageDecision {
                 post_ids: vec![],
+                posts: vec![],
                 next: Next::Stop(StopReason::NoPosts)
             }
         );

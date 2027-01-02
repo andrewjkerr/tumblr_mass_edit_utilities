@@ -73,6 +73,8 @@ async fn privacy_page_states_the_retention_period_and_how_to_delete() {
     assert!(html.contains("90 days"));
     assert!(html.contains("Delete my data"));
     assert!(html.contains("encrypted"));
+    // A dry run keeps a short piece of each matching post's text so it can be shown for review.
+    assert!(html.contains("short summary"), "{html}");
 }
 
 #[tokio::test]

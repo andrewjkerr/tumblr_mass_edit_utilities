@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use tower_sessions::Session;
 use tumblr_site::auth::session;
+use tumblr_site::db::candidates::{self, Candidate};
 use tumblr_site::db::jobs::{self, JobKind};
 use tumblr_site::db::{connections, users};
 use tumblr_site::jobs::queue::{self, EnqueueResult};
@@ -712,4 +713,255 @@ async fn a_blog_with_a_public_avatar_is_not_marked_private(pool: PgPool) {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.headers().get("x-blog-private").is_none());
+}
+
+// ---- reviewing what a dry run found, and running on exactly the checked posts ----
+
+fn candidate(id: &str) -> Candidate {
+    Candidate {
+        post_id: id.into(),
+        post_url: format!("https://alice-blog.tumblr.com/post/{id}"),
+        posted: "2020-01-02 12:00:00 GMT".into(),
+        summary: format!("words of post {id}"),
+        tags: vec!["personal".into()],
+    }
+}
+
+/// A finished dry run on alice's blog that found `ids`.
+async fn finished_dry_run(pool: &PgPool, user: Uuid, status: &str, ids: &[&str]) -> Uuid {
+    let job: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (user_id, kind, params, status, progress)
+         VALUES ($1, 'privatize_posts', $2, $3, '{\"pages\": 1}') RETURNING id",
+    )
+    .bind(user)
+    .bind(json!({"blog": "alice-blog", "dry_run": true}))
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let items: Vec<Candidate> = ids.iter().map(|id| candidate(id)).collect();
+    let mut conn = pool.acquire().await.unwrap();
+    candidates::insert(&mut conn, job, &items).await.unwrap();
+    job
+}
+
+async fn pending_of_newest_live_job(pool: &PgPool) -> Vec<String> {
+    let progress: serde_json::Value = sqlx::query_scalar(
+        "SELECT progress FROM jobs WHERE params->>'dry_run' = 'false' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    serde_json::from_value(progress["pending"].clone()).unwrap()
+}
+
+#[sqlx::test]
+async fn the_review_page_lists_the_posts_all_checked_with_their_summary_and_link(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11", "22"]).await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_string(response).await;
+    for id in ["11", "22"] {
+        assert!(
+            html.contains(&format!(r#"name="post" value="{id}" checked"#)),
+            "{html}"
+        );
+        assert!(html.contains(&format!("words of post {id}")), "{html}");
+        assert!(
+            html.contains(&format!("https://alice-blog.tumblr.com/post/{id}")),
+            "{html}"
+        );
+    }
+    assert!(html.contains("personal"), "{html}");
+}
+
+#[sqlx::test]
+async fn someone_elses_review_page_is_not_found(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let bob = make_user(&pool, "bob", "bob-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11"]).await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, bob).await;
+
+    let response = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn a_dry_run_that_is_not_finished_has_no_review_page(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "running", &["11"]).await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn submitting_the_review_starts_a_live_job_for_exactly_the_checked_posts(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11", "22", "33"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    let response = send(
+        &app,
+        post_form(
+            &format!("/jobs/{dry}/review"),
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("confirm", "alice-blog"),
+                ("post", "11"),
+                ("post", "33"),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(pending_of_newest_live_job(&pool).await, vec!["11", "33"]);
+}
+
+#[sqlx::test]
+async fn ids_that_were_not_in_the_review_are_ignored(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    send(
+        &app,
+        post_form(
+            &format!("/jobs/{dry}/review"),
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("confirm", "alice-blog"),
+                ("post", "11"),
+                ("post", "999"),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(pending_of_newest_live_job(&pool).await, vec!["11"]);
+}
+
+#[sqlx::test]
+async fn a_review_with_nothing_checked_wrong_confirmation_or_bad_csrf_starts_nothing(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+    let before = job_count(&pool).await;
+    let path = format!("/jobs/{dry}/review");
+
+    let nothing = send(
+        &app,
+        post_form(
+            &path,
+            &cookie,
+            form(&[("csrf", &csrf), ("confirm", "alice-blog")]),
+        ),
+    )
+    .await;
+    let wrong_name = send(
+        &app,
+        post_form(
+            &path,
+            &cookie,
+            form(&[("csrf", &csrf), ("confirm", "nope"), ("post", "11")]),
+        ),
+    )
+    .await;
+    let bad_csrf = send(
+        &app,
+        post_form(
+            &path,
+            &cookie,
+            form(&[("csrf", "wrong"), ("confirm", "alice-blog"), ("post", "11")]),
+        ),
+    )
+    .await;
+
+    assert_eq!(nothing.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(wrong_name.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
+    assert_eq!(job_count(&pool).await, before);
+}
+
+#[sqlx::test]
+async fn a_review_cannot_start_a_live_job_while_edits_are_switched_off(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11"]).await;
+    let config = test_config_with(&[("ALLOW_EDITS", "false")]);
+    let extra = Router::new().route("/test/login/{id}", get(test_login));
+    let app = web::build(
+        web::routes().merge(extra),
+        test_state_with(pool.clone(), config),
+    );
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+    let before = job_count(&pool).await;
+
+    let response = send(
+        &app,
+        post_form(
+            &format!("/jobs/{dry}/review"),
+            &cookie,
+            form(&[("csrf", &csrf), ("confirm", "alice-blog"), ("post", "11")]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(job_count(&pool).await, before);
+}
+
+#[sqlx::test]
+async fn a_finished_dry_run_with_posts_links_to_its_review(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let with_posts = finished_dry_run(&pool, alice, "done", &["11"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{with_posts}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        html.contains(&format!("/jobs/{with_posts}/review")),
+        "{html}"
+    );
+
+    // A dry run that found nothing has nothing to review.
+    sqlx::query("DELETE FROM job_candidates")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{with_posts}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
+    assert!(!html.contains("/review"), "{html}");
 }

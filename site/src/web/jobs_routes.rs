@@ -15,7 +15,7 @@ use crate::auth::csrf;
 use crate::auth::session::CurrentUser;
 use crate::db::jobs::{self, Job, JobKind, JobStatus};
 use crate::db::users::{self, Blog};
-use crate::db::{api_calls, changed_items, connections};
+use crate::db::{api_calls, candidates, changed_items, connections};
 use crate::jobs::privatize::{PrivatizeParams, estimate};
 use crate::jobs::queue::{self, EnqueueResult};
 use crate::tumblr::client::{HttpTumblr, TumblrApi};
@@ -115,6 +115,8 @@ pub struct JobView {
     pub can_pause: bool,
     pub can_resume: bool,
     pub can_cancel: bool,
+    /// A finished dry run with a list of posts to go through.
+    pub can_review: bool,
     /// For the buttons' forms.
     pub csrf: String,
 }
@@ -282,10 +284,13 @@ async fn job_view(
     let csrf = csrf::token(session)
         .await
         .map_err(|err| server_error("could not create csrf token", err))?;
-    Ok(view_of(&job, changed, csrf))
+    let reviewable = candidates::count(&state.pool, job.id)
+        .await
+        .map_err(|err| server_error("could not count candidates", err))?;
+    Ok(view_of(&job, changed, reviewable, csrf))
 }
 
-fn view_of(job: &Job, changed: i64, csrf: String) -> JobView {
+fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
     let number = |key: &str| job.progress[key].as_i64().unwrap_or(0);
     let hours_and_minutes = time::macros::format_description!("[hour]:[minute]");
     // Queued with a start time in the future means "waiting for API budget".
@@ -312,6 +317,10 @@ fn view_of(job: &Job, changed: i64, csrf: String) -> JobView {
         last_error: job.last_error.clone(),
         stopped: job.progress["stopped"].as_str().map(str::to_string),
         active: !job.status.is_finished(),
+        can_review: job.params["dry_run"].as_bool().unwrap_or(false)
+            && job.status == JobStatus::Done
+            && reviewable > 0
+            && !job.progress["review_capped"].as_bool().unwrap_or(false),
         can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
         can_resume: job.status == JobStatus::Paused,
         can_cancel: !job.status.is_finished(),
@@ -428,4 +437,164 @@ pub async fn resume(
     Form(form): Form<CsrfForm>,
 ) -> Response {
     control(user, session, state, id, form, Action::Resume).await
+}
+
+// ---- reviewing what a dry run found ----
+
+/// One row of the review list.
+pub struct ReviewPost {
+    pub id: String,
+    pub url: String,
+    /// Just the date part: `2020-01-02`.
+    pub date: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Template)]
+#[template(path = "review.html")]
+pub struct ReviewTemplate {
+    pub job_id: Uuid,
+    pub blog: String,
+    pub csrf: String,
+    pub posts: Vec<ReviewPost>,
+    pub edits_enabled: bool,
+    pub needs_reauth: bool,
+}
+
+/// A finished dry run of this user's, with its saved posts. Anything else is a 404.
+async fn reviewable_job(
+    state: &AppState,
+    user: &CurrentUser,
+    id: Uuid,
+) -> Result<(Job, Vec<candidates::Candidate>), Response> {
+    let job = jobs::find_for_user(&state.pool, user.id, id)
+        .await
+        .map_err(|err| server_error("could not load job", err))?
+        .ok_or_else(not_found)?;
+    let is_finished_dry_run =
+        job.params["dry_run"].as_bool().unwrap_or(false) && job.status == JobStatus::Done;
+    if !is_finished_dry_run || job.progress["review_capped"].as_bool().unwrap_or(false) {
+        return Err(not_found());
+    }
+    let posts = candidates::list(&state.pool, job.id)
+        .await
+        .map_err(|err| server_error("could not load the posts", err))?;
+    if posts.is_empty() {
+        return Err(not_found());
+    }
+    Ok((job, posts))
+}
+
+pub async fn review(
+    user: CurrentUser,
+    session: Session,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let (job, found) = match reviewable_job(&state, &user, id).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let csrf = match csrf::token(&session).await {
+        Ok(token) => token,
+        Err(err) => return server_error("could not create csrf token", err),
+    };
+    render(ReviewTemplate {
+        job_id: job.id,
+        blog: job.params["blog"].as_str().unwrap_or_default().to_string(),
+        csrf,
+        posts: found
+            .into_iter()
+            .map(|c| ReviewPost {
+                date: c.posted.chars().take(10).collect(),
+                id: c.post_id,
+                url: c.post_url,
+                summary: c.summary,
+                tags: c.tags,
+            })
+            .collect(),
+        edits_enabled: state.config.allow_edits,
+        needs_reauth: reauth_needed(&state, &user).await,
+    })
+}
+
+/// Start a live job on exactly the posts that were left checked.
+pub async fn start_reviewed(
+    user: CurrentUser,
+    session: Session,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: String,
+) -> Response {
+    // The form repeats the `post` field once per checked box, which the usual form reader
+    // cannot handle, so the fields are read by hand.
+    let mut csrf_token = String::new();
+    let mut confirm = String::new();
+    let mut checked = std::collections::HashSet::new();
+    for (key, value) in url::form_urlencoded::parse(body.as_bytes()) {
+        match key.as_ref() {
+            "csrf" => csrf_token = value.into_owned(),
+            "confirm" => confirm = value.into_owned(),
+            "post" => {
+                checked.insert(value.into_owned());
+            }
+            _ => {}
+        }
+    }
+    if let Err(status) = csrf::verify(&session, &csrf_token).await {
+        return status.into_response();
+    }
+    let (job, found) = match reviewable_job(&state, &user, id).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    if !state.config.allow_edits {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Live edits are switched off",
+            "This site is still being checked against Tumblr, so only dry runs are allowed for now.",
+        );
+    }
+    let blog = job.params["blog"].as_str().unwrap_or_default().to_string();
+    if !confirm.trim().eq_ignore_ascii_case(&blog) {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Confirmation did not match",
+            "Type the blog's name exactly to confirm, then try again.",
+        );
+    }
+
+    // Only posts from the review count, in the order they were listed.
+    let chosen: Vec<String> = found
+        .into_iter()
+        .map(|c| c.post_id)
+        .filter(|post_id| checked.contains(post_id))
+        .collect();
+    if chosen.is_empty() {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Nothing selected",
+            "Leave at least one post checked, then try again.",
+        );
+    }
+
+    let params = serde_json::json!({"blog": blog, "dry_run": false, "reviewed_from": job.id});
+    let progress = serde_json::json!({
+        "pending": chosen, "pages": 0, "changed": 0, "would_change": 0
+    });
+    match queue::enqueue_with_progress(
+        &state.pool,
+        user.id,
+        JobKind::PrivatizePosts,
+        params,
+        progress,
+    )
+    .await
+    {
+        Ok(EnqueueResult::Created(job)) | Ok(EnqueueResult::AlreadyActive(job)) => {
+            Redirect::to(&format!("/jobs/{}", job.id)).into_response()
+        }
+        Err(err) => server_error("could not start the job", err),
+    }
 }

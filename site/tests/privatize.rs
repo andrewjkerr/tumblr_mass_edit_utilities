@@ -7,7 +7,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tumblr_site::db::jobs::{self, Job, JobKind, JobStatus};
-use tumblr_site::db::{changed_items, connections, users};
+use tumblr_site::db::{candidates, changed_items, connections, users};
 use tumblr_site::jobs::privatize::{PrivatizeParams, PrivatizeRunner};
 use tumblr_site::jobs::queue::{self, EnqueueResult};
 use tumblr_site::jobs::runner::{JobKindRunner, RunnerConfig, StepOutcome, step_once};
@@ -29,6 +29,8 @@ struct FakeState {
     page_size: usize,
     /// `make_private` fails for this post ID.
     fail_edit_of: Option<String>,
+    /// `make_private` answers 404 ("no such post") for this post ID.
+    gone: Option<String>,
     /// `posts` fails with this (once).
     fail_posts_with: Option<TumblrError>,
     edit_calls: Vec<String>,
@@ -75,6 +77,10 @@ impl FakeTumblr {
 
     fn fail_edit_of(&self, id: &str) {
         self.0.lock().unwrap().fail_edit_of = Some(id.to_string());
+    }
+
+    fn post_is_gone(&self, id: &str) {
+        self.0.lock().unwrap().gone = Some(id.to_string());
     }
 
     fn stop_failing(&self) {
@@ -147,6 +153,12 @@ impl TumblrApi for FakeTumblr {
                 reason: "Hourly".into(),
             });
         }
+        if state.gone.as_deref() == Some(post_id) {
+            return Err(TumblrError::Api {
+                status: 404,
+                message: "no such post".into(),
+            });
+        }
         if state.fail_edit_of.as_deref() == Some(post_id) {
             return Err(TumblrError::Api {
                 status: 500,
@@ -176,6 +188,8 @@ fn post(id: &str, state: PostState, pinned: bool, date: &str) -> Post {
         state,
         is_pinned: pinned,
         date: date.into(),
+        summary: format!("summary of {id}"),
+        tags: vec!["personal".into(), format!("tag-{id}")],
     }
 }
 
@@ -755,4 +769,172 @@ fn a_medium_blog_is_measured_in_hours() {
     };
     // 2,000 posts = 2,040 calls at 900/hour is about 2.3 hours.
     assert_eq!(estimate(2_000, &limits, 0).describe(), "about 2 hours");
+}
+
+// ---- review: a dry run saves what it found; a reviewed list is changed and nothing else ----
+
+async fn run_to_the_end(
+    pool: &PgPool,
+    runner: &PrivatizeRunner<FakeTumblr>,
+    user: UserId,
+    job: Uuid,
+) {
+    for _ in 0..50 {
+        match step(pool, runner, user, job).await {
+            StepOutcome::Done => return,
+            StepOutcome::Continue => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    panic!("the job never finished");
+}
+
+async fn start_reviewed_job(pool: &PgPool, user: UserId, ids: &[&str]) -> Job {
+    let progress = json!({"pending": ids, "pages": 0, "changed": 0, "would_change": 0});
+    match queue::enqueue_with_progress(
+        pool,
+        user,
+        JobKind::PrivatizePosts,
+        serde_json::to_value(params(false)).unwrap(),
+        progress,
+    )
+    .await
+    .unwrap()
+    {
+        EnqueueResult::Created(job) => job,
+        EnqueueResult::AlreadyActive(_) => panic!("already active"),
+    }
+}
+
+#[sqlx::test]
+async fn a_dry_run_saves_the_matching_posts_for_review(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            published("1", "2020-01-03 12:00:00 GMT"),
+            published("2", "2020-01-02 12:00:00 GMT"),
+            post("priv", PostState::Private, false, "2020-01-01 12:00:00 GMT"),
+        ],
+        50,
+    );
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_job(&pool, user, params(true)).await;
+
+    run_to_the_end(&pool, &runner, user, job.id).await;
+
+    let saved = candidates::list(&pool, job.id).await.unwrap();
+    let ids: Vec<&str> = saved.iter().map(|c| c.post_id.as_str()).collect();
+    assert_eq!(ids, vec!["1", "2"], "only eligible posts, newest first");
+    assert_eq!(saved[0].summary, "summary of 1");
+    assert_eq!(saved[0].tags, vec!["personal", "tag-1"]);
+    assert_eq!(saved[0].post_url, "https://b.tumblr.com/post/1");
+    assert!(api.edit_calls().is_empty(), "a dry run edits nothing");
+}
+
+#[sqlx::test]
+async fn a_live_run_does_not_save_review_candidates(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(vec![published("1", "2020-01-03 12:00:00 GMT")], 50);
+    let runner = PrivatizeRunner::new(api, pool.clone());
+    let job = start_job(&pool, user, params(false)).await;
+
+    run_to_the_end(&pool, &runner, user, job.id).await;
+
+    assert!(candidates::list(&pool, job.id).await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn a_dry_run_with_too_many_matches_stops_and_says_to_narrow_it(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let posts = (1..=5)
+        .map(|n| published(&n.to_string(), &format!("2020-01-0{n} 12:00:00 GMT")))
+        .collect();
+    let api = FakeTumblr::with_posts(posts, 50);
+    let runner = PrivatizeRunner::new(api, pool.clone()).with_review_cap(3);
+    let job = start_job(&pool, user, params(true)).await;
+
+    run_to_the_end(&pool, &runner, user, job.id).await;
+
+    let after = jobs::find_for_user(&pool, user, job.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.progress["review_capped"], true);
+    assert!(
+        after.progress["stopped"]
+            .as_str()
+            .is_some_and(|s| s.contains("too many") && s.contains("tag")),
+        "{}",
+        after.progress
+    );
+    assert_eq!(candidates::list(&pool, job.id).await.unwrap().len(), 3);
+}
+
+#[sqlx::test]
+async fn a_reviewed_list_is_changed_and_nothing_else(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            published("1", "2020-01-03 12:00:00 GMT"),
+            published("2", "2020-01-02 12:00:00 GMT"),
+            published("3", "2020-01-01 12:00:00 GMT"),
+        ],
+        50,
+    );
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_reviewed_job(&pool, user, &["3", "1"]).await;
+
+    run_to_the_end(&pool, &runner, user, job.id).await;
+
+    assert_eq!(api.edit_calls(), vec!["3", "1"]);
+    assert_eq!(api.state_of("2"), PostState::Published, "2 was skipped");
+    assert_eq!(api.posts_calls(), 0, "the blog is not walked again");
+    assert_eq!(logged_ids(&pool, job.id).await, vec!["1", "3"]);
+}
+
+#[sqlx::test]
+async fn a_long_reviewed_list_is_done_in_several_steps(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let posts: Vec<Post> = (1..=30)
+        .map(|n| published(&n.to_string(), "2020-01-01 12:00:00 GMT"))
+        .collect();
+    let ids: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let api = FakeTumblr::with_posts(posts, 50);
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_reviewed_job(&pool, user, &id_refs).await;
+
+    let first = step(&pool, &runner, user, job.id).await;
+
+    // One step never hogs the single worker: it stops after a fixed number of edits.
+    assert_eq!(first, StepOutcome::Continue);
+    assert_eq!(api.edit_calls().len(), 25);
+    run_to_the_end(&pool, &runner, user, job.id).await;
+    assert_eq!(api.edit_calls().len(), 30);
+}
+
+#[sqlx::test]
+async fn a_post_that_no_longer_exists_is_skipped_not_fatal(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            published("1", "2020-01-03 12:00:00 GMT"),
+            published("2", "2020-01-02 12:00:00 GMT"),
+            published("3", "2020-01-01 12:00:00 GMT"),
+        ],
+        50,
+    );
+    api.post_is_gone("2");
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let job = start_reviewed_job(&pool, user, &["1", "2", "3"]).await;
+
+    run_to_the_end(&pool, &runner, user, job.id).await;
+
+    assert_eq!(logged_ids(&pool, job.id).await, vec!["1", "3"]);
+    let after = jobs::find_for_user(&pool, user, job.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.progress["skipped"], 1);
+    assert_eq!(after.progress["changed"], 2);
 }

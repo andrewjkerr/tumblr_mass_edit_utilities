@@ -24,13 +24,26 @@ pub async fn enqueue(
     kind: JobKind,
     params: Value,
 ) -> Result<EnqueueResult, sqlx::Error> {
+    enqueue_with_progress(pool, user_id, kind, params, serde_json::json!({})).await
+}
+
+/// Like [`enqueue`], but the job starts with some progress already in place. A worker can
+/// only ever see the job with it, because it is part of the same insert.
+pub async fn enqueue_with_progress(
+    pool: &PgPool,
+    user_id: Uuid,
+    kind: JobKind,
+    params: Value,
+    progress: Value,
+) -> Result<EnqueueResult, sqlx::Error> {
     let inserted = sqlx::query_as::<_, JobRow>(concat!(
-        "INSERT INTO jobs (user_id, kind, params) VALUES ($1, $2, $3) RETURNING ",
+        "INSERT INTO jobs (user_id, kind, params, progress) VALUES ($1, $2, $3, $4) RETURNING ",
         job_columns!()
     ))
     .bind(user_id)
     .bind(kind.as_str())
     .bind(&params)
+    .bind(&progress)
     .fetch_one(pool)
     .await;
 

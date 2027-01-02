@@ -1,6 +1,7 @@
 //! Database setup. The query functions live in the submodules.
 
 pub mod api_calls;
+pub mod candidates;
 pub mod changed_items;
 pub mod connections;
 pub mod jobs;

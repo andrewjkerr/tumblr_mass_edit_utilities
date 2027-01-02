@@ -71,6 +71,19 @@
     .avatar.private::after { content: "\1F512"; position: absolute; right: -6px; bottom: -6px; width: 22px; height: 22px; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 2px var(--line); display: flex; align-items: center; justify-content: center; font-size: .75rem; line-height: 1; }
     .danger-zone { margin-top: 2.5em; padding-top: 1em; border-top: 1px solid var(--line); }
     .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 1.2em; align-items: center; }
+    .review-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; }
+    .review-tools strong { margin-right: auto; }
+    .review-tools button { padding: .35em 1em; font-size: .9rem; }
+    .posts { list-style: none; padding: 0; margin: 0 0 1em; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+    .posts li { margin: 0; border-top: 1px solid var(--line); }
+    .posts li:first-child { border-top: 0; }
+    .posts label.check { padding: 12px 14px; margin: 0; cursor: pointer; font-weight: 400; }
+    .posts label.check:hover { background: var(--bg); }
+    .post-body { display: block; min-width: 0; }
+    .post-text { display: block; overflow-wrap: anywhere; }
+    .post-meta { display: block; font-size: .85rem; color: var(--muted); margin-top: 2px; }
+    .tag { color: var(--link); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 12px; margin: 0 0 1.2em; }
     .stat { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--bg); }
     .stat .num { display: block; font-size: 1.9rem; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }

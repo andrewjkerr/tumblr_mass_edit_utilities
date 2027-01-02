@@ -4,12 +4,14 @@
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+use crate::db::candidates::{self, Candidate};
 use crate::db::changed_items::{self, ChangedItem};
 use crate::db::jobs::Job;
 use crate::jobs::limiter::Limits;
 use crate::jobs::queue;
 use crate::jobs::runner::{JobKindRunner, StepOutcome};
 use crate::tumblr::client::TumblrApi;
+use crate::tumblr::error::TumblrError;
 use crate::tumblr::pagination::{Cursor, Next, PagingState, StopReason, next_decision};
 use crate::tumblr::types::PostsQuery;
 
@@ -32,11 +34,28 @@ pub struct PrivatizeParams {
 pub struct PrivatizeRunner<A: TumblrApi> {
     api: A,
     pool: PgPool,
+    review_cap: usize,
 }
+
+/// A dry run saves at most this many posts for the user to review.
+pub const MAX_REVIEW_POSTS: usize = 500;
+
+/// One step makes at most this many edits, then gives other users' jobs a turn.
+const STEP_EDIT_LIMIT: usize = 25;
 
 impl<A: TumblrApi> PrivatizeRunner<A> {
     pub fn new(api: A, pool: PgPool) -> Self {
-        PrivatizeRunner { api, pool }
+        PrivatizeRunner {
+            api,
+            pool,
+            review_cap: MAX_REVIEW_POSTS,
+        }
+    }
+
+    /// Save fewer (or more) than [`MAX_REVIEW_POSTS`] posts for review.
+    pub fn with_review_cap(mut self, cap: usize) -> Self {
+        self.review_cap = cap;
+        self
     }
 }
 
@@ -59,6 +78,12 @@ struct Progress {
     /// Why the walk ended, in words for the user.
     #[serde(default)]
     stopped: Option<String>,
+    /// Posts that were gone by the time we tried to change them.
+    #[serde(default)]
+    skipped: i64,
+    /// A dry run found more posts than can be reviewed one by one.
+    #[serde(default)]
+    review_capped: bool,
 }
 
 fn stop_text(reason: StopReason) -> String {
@@ -69,6 +94,48 @@ fn stop_text(reason: StopReason) -> String {
         StopReason::MaxPages => "the page limit was reached (some posts may remain)",
     }
     .to_string()
+}
+
+impl<A: TumblrApi> PrivatizeRunner<A> {
+    /// Remember what a dry run found, up to the review cap. Past the cap the walk stops (the
+    /// list would be too long to go through by hand) and says so.
+    async fn save_for_review(
+        &self,
+        job: &Job,
+        found: &[crate::tumblr::types::Post],
+        progress: &mut Progress,
+    ) -> anyhow::Result<()> {
+        let already: std::collections::HashSet<String> = candidates::list(&self.pool, job.id)
+            .await?
+            .into_iter()
+            .map(|c| c.post_id)
+            .collect();
+        let new: Vec<&crate::tumblr::types::Post> =
+            found.iter().filter(|p| !already.contains(&p.id)).collect();
+        let room = self.review_cap.saturating_sub(already.len());
+        let to_save: Vec<Candidate> = new
+            .iter()
+            .take(room)
+            .map(|post| Candidate {
+                post_id: post.id.clone(),
+                post_url: post.post_url.clone(),
+                posted: post.date.clone(),
+                summary: post.summary.clone(),
+                tags: post.tags.clone(),
+            })
+            .collect();
+        let mut conn = self.pool.acquire().await?;
+        candidates::insert(&mut conn, job.id, &to_save).await?;
+        if new.len() > room {
+            progress.review_capped = true;
+            progress.pending_next = None;
+            progress.stopped = Some(format!(
+                "too many posts match to review one by one (over {}): add a tag to narrow it",
+                self.review_cap
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl<A: TumblrApi> JobKindRunner for PrivatizeRunner<A> {
@@ -113,6 +180,8 @@ impl<A: TumblrApi> JobKindRunner for PrivatizeRunner<A> {
 
             if params.dry_run {
                 progress.would_change += decision.post_ids.len() as i64;
+                self.save_for_review(job, &decision.posts, &mut progress)
+                    .await?;
             } else {
                 progress.pending = decision.post_ids;
                 // Remember the page's work before touching Tumblr.
@@ -123,14 +192,30 @@ impl<A: TumblrApi> JobKindRunner for PrivatizeRunner<A> {
 
         // Part 2: change the posts one at a time. Each one is written to the log in the same
         // breath, so the log is right even if the process is killed half-way through a page.
+        let mut edits_this_step = 0;
         while let Some(post_id) = progress.pending.first().cloned() {
-            if let Err(error) = self
+            if edits_this_step >= STEP_EDIT_LIMIT {
+                // What is left is saved; the next step carries on.
+                return Ok(StepOutcome::Continue);
+            }
+            match self
                 .api
                 .make_private(job.user_id, &params.blog, &post_id)
                 .await
             {
-                return Ok(StepOutcome::from(&error));
+                Ok(()) => {}
+                // The post was deleted since we looked: leave it out and carry on.
+                Err(TumblrError::Api { status: 404, .. }) => {
+                    progress.pending.remove(0);
+                    progress.skipped += 1;
+                    let mut conn = self.pool.acquire().await?;
+                    queue::save_progress(&mut conn, job.id, &serde_json::to_value(&progress)?)
+                        .await?;
+                    continue;
+                }
+                Err(error) => return Ok(StepOutcome::from(&error)),
             }
+            edits_this_step += 1;
             progress.pending.remove(0);
             progress.changed += 1;
             let mut tx = self.pool.begin().await?;

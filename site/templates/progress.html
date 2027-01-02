@@ -3,8 +3,8 @@
   {% if let Some(until) = v.waiting_until %}
   <p class="note">Waiting for API budget, resumes about {{ until }}.</p>
   {% endif %}
-  {% if let Some(why) = v.stopped %}
-  {% if !v.active %}<p>Finished because {{ why }}.</p>{% endif %}
+  {% if v.too_many %}
+  {% if let Some(why) = v.stopped %}<p class="banner">{{ why }}.</p>{% endif %}
   {% endif %}
   <div class="stats">
     <div class="stat"><span class="num">{{ v.pages }}</span>Pages checked</div>
@@ -21,7 +21,42 @@
   <p class="error">Last problem: {{ error }}</p>
   {% endif %}
   {% if v.can_review %}
-  <p class="actions"><a class="btn" href="/jobs/{{ v.id }}/review">{% if v.active %}See the {{ v.reviewable }} posts found so far{% else %}Review these posts{% endif %}</a></p>
+  {% if v.active %}
+  <h2>{{ v.reviewable }} post{% if v.reviewable != 1 %}s{% endif %} found so far</h2>
+  {% include "post_list.html" %}
+  {% else %}
+  <form method="post" action="/jobs/{{ v.id }}/review">
+    <input type="hidden" name="csrf" value="{{ v.csrf }}">
+    <div class="review-tools">
+      <strong id="selected-count">{{ v.reviewable }} of {{ v.reviewable }} selected</strong>
+      <button type="button" class="secondary" id="select-all">All</button>
+      <button type="button" class="secondary" id="select-none">None</button>
+    </div>
+    {% include "post_list.html" %}
+    {% if !v.edits_enabled %}
+    <p class="banner">Live edits are switched off while this site is being checked against Tumblr. You can look at the list but not start the change yet.</p>
+    {% endif %}
+    <p class="banner"><strong>This changes your posts on Tumblr.</strong> There is no undo button yet. We do keep a list of every post we change.</p>
+    <p><label>Type <code>{{ v.blog }}</code> to confirm: <input type="text" name="confirm" autocomplete="off"></label></p>
+    <div class="actions"><button type="submit" id="start">Make selected posts private</button></div>
+  </form>
+  <script>
+    (function () {
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('input[name=post]'));
+      var count = document.getElementById('selected-count');
+      var start = document.getElementById('start');
+      function update() {
+        var n = boxes.filter(function (b) { return b.checked; }).length;
+        count.textContent = n + ' of ' + boxes.length + ' selected';
+        start.disabled = n === 0;
+      }
+      boxes.forEach(function (b) { b.addEventListener('change', update); });
+      document.getElementById('select-all').addEventListener('click', function () { boxes.forEach(function (b) { b.checked = true; }); update(); });
+      document.getElementById('select-none').addEventListener('click', function () { boxes.forEach(function (b) { b.checked = false; }); update(); });
+      update();
+    })();
+  </script>
+  {% endif %}
   {% endif %}
   {% if v.can_pause %}
   <form class="inline" method="post" action="/jobs/{{ v.id }}/pause"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button class="secondary" type="submit">Pause</button></form>

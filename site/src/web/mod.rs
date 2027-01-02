@@ -43,10 +43,7 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs", post(jobs_routes::create).get(jobs_routes::list))
         .route("/jobs/{id}", get(jobs_routes::show))
         .route("/jobs/{id}/progress", get(jobs_routes::progress))
-        .route(
-            "/jobs/{id}/review",
-            get(jobs_routes::review).post(jobs_routes::start_reviewed),
-        )
+        .route("/jobs/{id}/review", post(jobs_routes::start_reviewed))
         .route("/jobs/{id}/cancel", post(jobs_routes::cancel))
         .route("/jobs/{id}/pause", post(jobs_routes::pause))
         .route("/jobs/{id}/resume", post(jobs_routes::resume))

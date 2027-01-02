@@ -10,7 +10,7 @@
     <div class="note">{{ last.summary.result }} · {{ last.summary.when }}</div>
   </div>
   <div class="lastjob-actions">
-    {% if last.can_review %}<a class="btn small" href="/jobs/{{ last.summary.id }}/review">Review</a>{% endif %}
+    {% if last.can_review %}<a class="btn small" href="/jobs/{{ last.summary.id }}">Review</a>{% endif %}
     <a href="/jobs">All jobs</a>
   </div>
 </section>

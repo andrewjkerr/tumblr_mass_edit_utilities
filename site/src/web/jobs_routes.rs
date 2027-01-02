@@ -119,6 +119,12 @@ pub struct JobView {
     pub can_review: bool,
     /// How many posts the dry run has saved for review so far.
     pub reviewable: i64,
+    /// Those posts (only loaded when they are shown).
+    pub posts: Vec<ReviewPost>,
+    /// Live jobs are allowed (`ALLOW_EDITS`).
+    pub edits_enabled: bool,
+    /// The dry run found too many posts to list.
+    pub too_many: bool,
     /// For the buttons' forms.
     pub csrf: String,
 }
@@ -289,7 +295,20 @@ async fn job_view(
     let reviewable = candidates::count(&state.pool, job.id)
         .await
         .map_err(|err| server_error("could not count candidates", err))?;
-    Ok(view_of(&job, changed, reviewable, csrf))
+    let posts = if can_review(&job, reviewable) {
+        candidates::list(&state.pool, job.id)
+            .await
+            .map_err(|err| server_error("could not load the posts", err))?
+            .into_iter()
+            .map(ReviewPost::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut view = view_of(&job, changed, reviewable, csrf);
+    view.posts = posts;
+    view.edits_enabled = state.config.allow_edits;
+    Ok(view)
 }
 
 fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
@@ -321,6 +340,9 @@ fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
         active: !job.status.is_finished(),
         can_review: can_review(job, reviewable),
         reviewable,
+        posts: Vec::new(),
+        edits_enabled: false,
+        too_many: job.progress["review_capped"].as_bool().unwrap_or(false),
         can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
         can_resume: job.status == JobStatus::Paused,
         can_cancel: !job.status.is_finished(),
@@ -451,17 +473,16 @@ pub struct ReviewPost {
     pub tags: Vec<String>,
 }
 
-#[derive(Template)]
-#[template(path = "review.html")]
-pub struct ReviewTemplate {
-    pub job_id: Uuid,
-    pub blog: String,
-    pub csrf: String,
-    pub posts: Vec<ReviewPost>,
-    pub edits_enabled: bool,
-    /// The dry run has finished, so the list is complete and a live job can be started.
-    pub finished: bool,
-    pub needs_reauth: bool,
+impl From<candidates::Candidate> for ReviewPost {
+    fn from(c: candidates::Candidate) -> ReviewPost {
+        ReviewPost {
+            date: c.posted.chars().take(10).collect(),
+            id: c.post_id,
+            url: c.post_url,
+            summary: c.summary,
+            tags: c.tags,
+        }
+    }
 }
 
 /// A dry run of this user's (going or finished), with its saved posts. Anything else is a 404.
@@ -481,40 +502,6 @@ async fn reviewable_job(
         return Err(not_found());
     }
     Ok((job, posts))
-}
-
-pub async fn review(
-    user: CurrentUser,
-    session: Session,
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    let (job, found) = match reviewable_job(&state, &user, id).await {
-        Ok(found) => found,
-        Err(response) => return response,
-    };
-    let csrf = match csrf::token(&session).await {
-        Ok(token) => token,
-        Err(err) => return server_error("could not create csrf token", err),
-    };
-    render(ReviewTemplate {
-        job_id: job.id,
-        blog: job.params["blog"].as_str().unwrap_or_default().to_string(),
-        csrf,
-        posts: found
-            .into_iter()
-            .map(|c| ReviewPost {
-                date: c.posted.chars().take(10).collect(),
-                id: c.post_id,
-                url: c.post_url,
-                summary: c.summary,
-                tags: c.tags,
-            })
-            .collect(),
-        edits_enabled: state.config.allow_edits,
-        finished: job.status == JobStatus::Done,
-        needs_reauth: reauth_needed(&state, &user).await,
-    })
 }
 
 /// Start a live job on exactly the posts that were left checked.

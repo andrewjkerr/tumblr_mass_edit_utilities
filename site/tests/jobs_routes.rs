@@ -756,13 +756,13 @@ async fn pending_of_newest_live_job(pool: &PgPool) -> Vec<String> {
 }
 
 #[sqlx::test]
-async fn the_review_page_lists_the_posts_all_checked_with_their_summary_and_link(pool: PgPool) {
+async fn the_job_page_lists_the_posts_all_checked_with_their_summary_and_link(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let dry = finished_dry_run(&pool, alice, "done", &["11", "22"]).await;
     let app = app(pool, None);
     let cookie = login_cookie(&app, alice).await;
 
-    let response = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+    let response = send(&app, get_req(&format!("/jobs/{dry}"), Some(&cookie))).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_string(response).await;
@@ -778,23 +778,38 @@ async fn the_review_page_lists_the_posts_all_checked_with_their_summary_and_link
         );
     }
     assert!(html.contains("personal"), "{html}");
+    assert!(
+        html.contains(&format!(r#"action="/jobs/{dry}/review""#)),
+        "{html}"
+    );
 }
 
 #[sqlx::test]
-async fn someone_elses_review_page_is_not_found(pool: PgPool) {
+async fn someone_elses_posts_are_not_shown_or_startable(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let bob = make_user(&pool, "bob", "bob-blog").await;
     let dry = finished_dry_run(&pool, alice, "done", &["11"]).await;
     let app = app(pool, None);
     let cookie = login_cookie(&app, bob).await;
+    let csrf = csrf_for(&app, &cookie).await;
 
-    let response = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+    let page = send(&app, get_req(&format!("/jobs/{dry}"), Some(&cookie))).await;
+    let start = send(
+        &app,
+        post_form(
+            &format!("/jobs/{dry}/review"),
+            &cookie,
+            form(&[("csrf", &csrf), ("confirm", "alice-blog"), ("post", "11")]),
+        ),
+    )
+    .await;
 
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    assert_eq!(start.status(), StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test]
-async fn a_dry_run_still_running_can_be_looked_at_but_not_started(pool: PgPool) {
+async fn a_dry_run_still_running_lists_what_it_found_but_cannot_be_started(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let dry = finished_dry_run(&pool, alice, "running", &["11"]).await;
     let app = app(pool.clone(), None);
@@ -802,11 +817,13 @@ async fn a_dry_run_still_running_can_be_looked_at_but_not_started(pool: PgPool) 
     let csrf = csrf_for(&app, &cookie).await;
     let before = job_count(&pool).await;
 
-    let page = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
-    assert_eq!(page.status(), StatusCode::OK);
-    let html = body_string(page).await;
-    assert!(html.contains("still searching"), "{html}");
+    let html = body_string(send(&app, get_req(&format!("/jobs/{dry}"), Some(&cookie))).await).await;
+    assert!(html.contains("found so far"), "{html}");
     assert!(html.contains("words of post 11"), "{html}");
+    assert!(
+        !html.contains(r#"name="post""#),
+        "no checkboxes until it has finished: {html}"
+    );
 
     let start = send(
         &app,
@@ -822,7 +839,7 @@ async fn a_dry_run_still_running_can_be_looked_at_but_not_started(pool: PgPool) 
 }
 
 #[sqlx::test]
-async fn the_review_link_shows_while_the_dry_run_is_still_going(pool: PgPool) {
+async fn the_progress_box_lists_the_posts_found_so_far_while_it_runs(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let dry = finished_dry_run(&pool, alice, "running", &["11", "22"]).await;
     let app = app(pool, None);
@@ -837,11 +854,10 @@ async fn the_review_link_shows_while_the_dry_run_is_still_going(pool: PgPool) {
     )
     .await;
 
-    assert!(html.contains(&format!("/jobs/{dry}/review")), "{html}");
-    assert!(html.contains("found so far"), "{html}");
+    assert!(html.contains("2 posts found so far"), "{html}");
+    assert!(html.contains("words of post 22"), "{html}");
+    assert!(html.contains("every 3s"), "it keeps polling: {html}");
 }
-
-// ---- home, the last job, and the list of all jobs ----
 
 #[sqlx::test]
 async fn home_sends_a_logged_in_user_to_the_dashboard(pool: PgPool) {
@@ -875,7 +891,7 @@ async fn the_dashboard_shows_the_last_job_with_details_and_a_link_to_all_jobs(po
     assert!(html.contains("Dry run"), "{html}");
     assert!(html.contains("2 posts found"), "{html}");
     assert!(html.contains(&format!("/jobs/{dry}\"")), "{html}");
-    assert!(html.contains(&format!("/jobs/{dry}/review")), "{html}");
+    assert!(html.contains(">Review<"), "{html}");
     assert!(html.contains(r#"href="/jobs""#), "{html}");
 }
 
@@ -1038,37 +1054,21 @@ async fn a_review_cannot_start_a_live_job_while_edits_are_switched_off(pool: PgP
 }
 
 #[sqlx::test]
-async fn a_finished_dry_run_with_posts_links_to_its_review(pool: PgPool) {
+async fn a_finished_dry_run_shows_its_posts_and_one_with_nothing_found_does_not(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let with_posts = finished_dry_run(&pool, alice, "done", &["11"]).await;
     let app = app(pool.clone(), None);
     let cookie = login_cookie(&app, alice).await;
+    let progress = format!("/jobs/{with_posts}/progress");
 
-    let html = body_string(
-        send(
-            &app,
-            get_req(&format!("/jobs/{with_posts}/progress"), Some(&cookie)),
-        )
-        .await,
-    )
-    .await;
-    assert!(
-        html.contains(&format!("/jobs/{with_posts}/review")),
-        "{html}"
-    );
+    let html = body_string(send(&app, get_req(&progress, Some(&cookie))).await).await;
+    assert!(html.contains(r#"name="post" value="11" checked"#), "{html}");
+    assert!(!html.contains("every 3s"), "a finished job stops polling");
 
-    // A dry run that found nothing has nothing to review.
     sqlx::query("DELETE FROM job_candidates")
         .execute(&pool)
         .await
         .unwrap();
-    let html = body_string(
-        send(
-            &app,
-            get_req(&format!("/jobs/{with_posts}/progress"), Some(&cookie)),
-        )
-        .await,
-    )
-    .await;
-    assert!(!html.contains("/review"), "{html}");
+    let html = body_string(send(&app, get_req(&progress, Some(&cookie))).await).await;
+    assert!(!html.contains(r#"name="post""#), "{html}");
 }

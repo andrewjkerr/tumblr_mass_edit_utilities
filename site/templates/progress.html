@@ -1,30 +1,32 @@
 <div id="progress"{% if v.active %} hx-get="/jobs/{{ v.id }}/progress" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
-  <p><strong>Status:</strong> {{ v.status_label }}{% if v.dry_run %} (dry run: nothing is changed){% endif %}</p>
+  <p class="status-line"><strong>Status:</strong> <span class="pill">{{ v.status_label }}</span>{% if v.dry_run %} <span class="note">(dry run: nothing is changed)</span>{% endif %}</p>
   {% if let Some(until) = v.waiting_until %}
-  <p>Waiting for API budget, resumes about {{ until }}.</p>
+  <p class="note">Waiting for API budget, resumes about {{ until }}.</p>
   {% endif %}
   {% if let Some(why) = v.stopped %}
   {% if !v.active %}<p>Finished because {{ why }}.</p>{% endif %}
   {% endif %}
-  <p>Pages checked: {{ v.pages }}</p>
-  {% if v.dry_run %}
-  <p>Posts that would be made private: {{ v.would_change }}</p>
-  {% else %}
-  <p>Posts made private: {{ v.changed }}</p>
-  {% endif %}
+  <div class="stats">
+    <div class="stat"><span class="num">{{ v.pages }}</span>Pages checked</div>
+    {% if v.dry_run %}
+    <div class="stat"><span class="num">{{ v.would_change }}</span>Posts that would be made private</div>
+    {% else %}
+    <div class="stat"><span class="num">{{ v.changed }}</span>Posts made private</div>
+    {% endif %}
+  </div>
   {% if v.needs_reauth %}
   <p class="banner">Tumblr needs you to log in again before this can continue. <a href="/auth/login">Reconnect Tumblr</a></p>
   {% endif %}
   {% if let Some(error) = v.last_error %}
-  <p>Last problem: {{ error }}</p>
+  <p class="error">Last problem: {{ error }}</p>
   {% endif %}
   {% if v.can_pause %}
-  <form method="post" action="/jobs/{{ v.id }}/pause" style="display:inline"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Pause</button></form>
+  <form class="inline" method="post" action="/jobs/{{ v.id }}/pause"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button class="secondary" type="submit">Pause</button></form>
   {% endif %}
   {% if v.can_resume %}
-  <form method="post" action="/jobs/{{ v.id }}/resume" style="display:inline"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Resume</button></form>
+  <form class="inline" method="post" action="/jobs/{{ v.id }}/resume"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Resume</button></form>
   {% endif %}
   {% if v.can_cancel %}
-  <form method="post" action="/jobs/{{ v.id }}/cancel" style="display:inline"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button type="submit">Cancel job</button></form>
+  <form class="inline" method="post" action="/jobs/{{ v.id }}/cancel"><input type="hidden" name="csrf" value="{{ v.csrf }}"><button class="danger" type="submit">Cancel job</button></form>
   {% endif %}
 </div>

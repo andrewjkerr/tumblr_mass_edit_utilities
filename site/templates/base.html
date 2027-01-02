@@ -6,16 +6,85 @@
   <title>{% block title %}Tumblr Mass Edit{% endblock %}</title>
   <script src="/static/htmx.min.js"></script>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
-    .banner { background: #fff3cd; border: 1px solid #e0c36a; padding: .75rem 1rem; border-radius: 6px; margin-bottom: 1rem; }
-    footer { margin-top: 3rem; font-size: .85rem; color: #666; }
+    :root {
+      /* Look: navy header and blue accents borrowed from Tumblr's palette; one white card on a soft page. */
+      --bg: #eef2f7; --surface: #ffffff; --ink: #0a1d35; --muted: #55667c; --line: #d8e0ea;
+      --navy: #001935; --blue: #00b8ff; --on-blue: #001935; --link: #0a64b0;
+      --code: #eaf0f6; --warn-bg: #fff4d6; --warn-line: #e3b93d; --warn-ink: #5c4300;
+      --danger: #c0312b; --good: #1b8a4b; --shadow: 0 1px 2px rgba(0,25,53,.06), 0 8px 24px rgba(0,25,53,.08);
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #001225; --surface: #0a2544; --ink: #e8f1fb; --muted: #9db3cc; --line: #1d4270;
+        --link: #55cdff; --code: #0f2f55; --warn-bg: #3a2f0d; --warn-line: #a98416; --warn-ink: #f6dc8b;
+        --danger: #ff7a72; --good: #5fd08d; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
+        color-scheme: dark;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--font); min-height: 100vh; display: flex; flex-direction: column; }
+    a { color: var(--link); text-underline-offset: 2px; }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+    .topbar { background: var(--navy); color: #fff; }
+    .topbar-inner { max-width: 46rem; margin: 0 auto; padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
+    .brand { color: #fff; text-decoration: none; font-weight: 700; font-size: 1.1rem; letter-spacing: -.01em; display: inline-flex; align-items: center; gap: 10px; }
+    .brand::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 4px rgba(0,184,255,.25); }
+    .page { width: 100%; max-width: 46rem; margin: 0 auto; padding: 24px 16px 0; flex: 1; }
+    main { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 28px clamp(18px, 4vw, 36px); box-shadow: var(--shadow); }
+    h1 { font-size: clamp(1.6rem, 4vw, 2.1rem); line-height: 1.2; letter-spacing: -.02em; margin: 0 0 .6em; text-wrap: balance; }
+    h2 { font-size: 1.15rem; margin: 2em 0 .5em; letter-spacing: -.01em; }
+    p { margin: 0 0 1em; }
+    code { font: .88em var(--mono); background: var(--code); padding: 2px 6px; border-radius: 6px; }
+    ul { padding-left: 1.2em; } li { margin-bottom: .4em; }
+    small { color: var(--muted); }
+    .banner { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); padding: .75rem 1rem; border-radius: 10px; margin: 0 0 1rem; }
+    .banner a { color: inherit; font-weight: 600; }
+    .topbanner { max-width: 46rem; margin: 16px auto 0; padding: 0 16px; width: 100%; }
+    .topbanner .banner { margin: 0; }
+    button, .btn { font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 999px; padding: .6em 1.3em; background: var(--blue); color: var(--on-blue); text-decoration: none; display: inline-block; transition: filter .15s, transform .05s; }
+    button:hover, .btn:hover { filter: brightness(1.08); }
+    button:active, .btn:active { transform: translateY(1px); }
+    button.secondary { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--line); }
+    button.danger { background: transparent; color: var(--danger); box-shadow: inset 0 0 0 1.5px var(--danger); }
+    .btn.big { font-size: 1.1rem; padding: .8em 1.8em; }
+    label { display: block; font-weight: 600; margin-bottom: .3em; }
+    label input[type=text] { display: block; margin-top: .35em; font-weight: 400; }
+    label.check { display: flex; align-items: flex-start; gap: .6em; font-weight: 500; }
+    label.check input { margin-top: .35em; width: 1.1em; height: 1.1em; accent-color: #0a8fd6; }
+    input[type=text] { width: 100%; font: inherit; padding: .6em .8em; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); }
+    input[type=text]:focus { border-color: var(--blue); }
+    form.inline { display: inline; }
+    .hero { padding: 1.2rem 0 .6rem; }
+    .hero h1 { font-size: clamp(2rem, 6vw, 2.9rem); }
+    .hero .lead { font-size: 1.15rem; color: var(--muted); max-width: 34rem; }
+    .blogs { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+    .blogs li { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+    .blogs .name { font-weight: 700; }
+    .danger-zone { margin-top: 2.5em; padding-top: 1em; border-top: 1px solid var(--line); }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 1.2em; align-items: center; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 12px; margin: 0 0 1.2em; }
+    .stat { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--bg); }
+    .stat .num { display: block; font-size: 1.9rem; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+    .pill { display: inline-block; padding: .15em .8em; border-radius: 999px; background: var(--blue); color: var(--on-blue); font-weight: 700; font-size: .9rem; text-transform: capitalize; }
+    .status-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 1em; }
+    .note { color: var(--muted); }
+    .error { color: var(--danger); }
+    footer { text-align: center; padding: 28px 16px 36px; font-size: .85rem; color: var(--muted); }
+    footer a { color: var(--muted); }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   </style>
 </head>
 <body>
+  <header class="topbar"><div class="topbar-inner"><a class="brand" href="/">Tumblr Mass Edit</a></div></header>
   {% block banner %}{% endblock %}
-  <main>
-    {% block content %}{% endblock %}
-  </main>
+  <div class="page">
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+  </div>
   <footer><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer>
 </body>
 </html>

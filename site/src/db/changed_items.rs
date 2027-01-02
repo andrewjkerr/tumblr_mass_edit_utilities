@@ -49,17 +49,30 @@ pub async fn unrestored(pool: &PgPool, job_id: Uuid) -> Result<Vec<String>, sqlx
     .await
 }
 
-/// Note that an undo made this post public again.
+/// The posts an undo job made public again, in the order they were changed.
+pub async fn restored_by(pool: &PgPool, undo_job: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT post_id FROM job_changed_items WHERE restored_by = $1 ORDER BY restored_at, post_id",
+    )
+    .bind(undo_job)
+    .fetch_all(pool)
+    .await
+}
+
+/// Note that the undo job `undo_job` made this post (changed by `job_id`) public again.
 pub async fn mark_restored(
     conn: &mut PgConnection,
     job_id: Uuid,
     post_id: &str,
+    undo_job: Uuid,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE job_changed_items SET restored_at = now() WHERE job_id = $1 AND post_id = $2",
+        "UPDATE job_changed_items SET restored_at = now(), restored_by = $3
+         WHERE job_id = $1 AND post_id = $2",
     )
     .bind(job_id)
     .bind(post_id)
+    .bind(undo_job)
     .execute(conn)
     .await?;
     Ok(())

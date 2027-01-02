@@ -176,7 +176,7 @@ impl<A: TumblrApi> PrivatizeRunner<A> {
             }
             let mut tx = self.pool.begin().await?;
             if restored {
-                changed_items::mark_restored(&mut tx, params.undo_of, &post_id).await?;
+                changed_items::mark_restored(&mut tx, params.undo_of, &post_id, job.id).await?;
             }
             queue::save_progress(&mut tx, job.id, &serde_json::to_value(&progress)?).await?;
             tx.commit().await?;

@@ -22,6 +22,14 @@
   {% if let Some(error) = v.last_error %}
   <p class="error">{% if v.active %}Retrying after an error:{% else %}Stopped after an error:{% endif %} {{ error }}</p>
   {% endif %}
+  {% if !v.restored_posts.is_empty() %}
+  <h2>{{ v.restored_posts.len() }} post{% if v.restored_posts.len() != 1 %}s{% endif %} made public again{% if v.active %} so far{% endif %}</h2>
+  <ul class="posts">
+  {% for p in v.restored_posts %}
+    <li><div class="check"><span class="post-body"><span class="post-text">Post {{ p.id }}</span> <span class="post-meta"><a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">view</a></span></span></div></li>
+  {% endfor %}
+  </ul>
+  {% endif %}
   {% if v.can_undo %}
   <h2>Undo</h2>
   <p>Make posts from this job public again. Posts you uncheck stay private.</p>

@@ -1370,3 +1370,47 @@ async fn live_runs_dry_runs_and_undos_get_different_pill_styles(pool: PgPool) {
     assert!(html.contains(r#"pill small live">Live run"#), "{html}");
     assert!(html.contains(r#"pill small undo">Undo"#), "{html}");
 }
+
+#[sqlx::test]
+async fn an_undo_jobs_page_lists_the_posts_it_made_public_again(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let live = live_job_that_changed(&pool, alice, "done", &["11", "22", "33"]).await;
+    let restore: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (user_id, kind, params, status, progress)
+         VALUES ($1, 'restore_posts', $2, 'done', '{\"changed\": 2}') RETURNING id",
+    )
+    .bind(alice)
+    .bind(json!({"blog": "alice-blog", "undo_of": live}))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE job_changed_items SET restored_at = now(), restored_by = $1 WHERE post_id IN ('11', '33')",
+    )
+    .bind(restore)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html =
+        body_string(send(&app, get_req(&format!("/jobs/{restore}"), Some(&cookie))).await).await;
+
+    assert!(
+        html.contains("https://alice-blog.tumblr.com/post/11"),
+        "{html}"
+    );
+    assert!(
+        html.contains("https://alice-blog.tumblr.com/post/33"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("/post/22"),
+        "only the posts this undo restored: {html}"
+    );
+    assert!(
+        !html.contains(r#"name="post""#),
+        "no checkboxes on an undo: {html}"
+    );
+}

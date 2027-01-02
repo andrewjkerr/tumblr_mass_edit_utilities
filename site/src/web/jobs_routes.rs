@@ -130,6 +130,8 @@ pub struct JobView {
     /// A finished live job with posts that can still be made public again.
     pub can_undo: bool,
     pub undo_posts: Vec<UndoPost>,
+    /// For an undo job: the posts it has made public again so far.
+    pub restored_posts: Vec<UndoPost>,
     /// For the buttons' forms.
     pub csrf: String,
 }
@@ -323,6 +325,15 @@ async fn job_view(
     if job.kind == JobKind::RestorePosts {
         // An undo job logs nothing of its own: its count is in its progress.
         view.changed = job.progress["changed"].as_i64().unwrap_or(0);
+        view.restored_posts = changed_items::restored_by(&state.pool, job.id)
+            .await
+            .map_err(|err| server_error("could not load the restored posts", err))?
+            .into_iter()
+            .map(|id| UndoPost {
+                url: format!("https://{}.tumblr.com/post/{id}", view.blog),
+                id,
+            })
+            .collect();
     }
     if can_undo_job(&job) {
         let blog = &view.blog;
@@ -377,6 +388,7 @@ fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
         is_restore: job.kind == JobKind::RestorePosts,
         can_undo: false,
         undo_posts: Vec::new(),
+        restored_posts: Vec::new(),
         can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
         can_resume: job.status == JobStatus::Paused,
         can_cancel: !job.status.is_finished(),

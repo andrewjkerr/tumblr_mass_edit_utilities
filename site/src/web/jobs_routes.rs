@@ -625,9 +625,9 @@ pub struct JobSummary {
     /// "Dry run" or "Live run".
     pub kind_label: &'static str,
     pub status_label: String,
-    /// "14 posts made private" or "2 posts would be made private".
+    /// "14 posts changed" (live run) or "2 posts found" (dry run).
     pub result: String,
-    /// "Jan 2, 04:28 UTC".
+    /// "Jan 2, 04:28" (UTC).
     pub when: String,
 }
 
@@ -646,7 +646,7 @@ pub fn summarize(job: &Job) -> JobSummary {
         .created_at
         .to_offset(time::UtcOffset::UTC)
         .format(time::macros::format_description!(
-            "[month repr:short] [day padding:none], [hour]:[minute] UTC"
+            "[month repr:short] [day padding:none], [hour]:[minute]"
         ))
         .unwrap_or_default();
     JobSummary {
@@ -655,9 +655,9 @@ pub fn summarize(job: &Job) -> JobSummary {
         kind_label: if dry_run { "Dry run" } else { "Live run" },
         status_label: job.status.as_str().replace('_', " "),
         result: if dry_run {
-            format!("{} would be made private", posts(number("would_change")))
+            format!("{} found", posts(number("would_change")))
         } else {
-            format!("{} made private", posts(number("changed")))
+            format!("{} changed", posts(number("changed")))
         },
         when,
     }

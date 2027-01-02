@@ -873,7 +873,7 @@ async fn the_dashboard_shows_the_last_job_with_details_and_a_link_to_all_jobs(po
 
     assert!(html.contains("Last job"), "{html}");
     assert!(html.contains("Dry run"), "{html}");
-    assert!(html.contains("2 posts would be made private"), "{html}");
+    assert!(html.contains("2 posts found"), "{html}");
     assert!(html.contains(&format!("/jobs/{dry}\"")), "{html}");
     assert!(html.contains(&format!("/jobs/{dry}/review")), "{html}");
     assert!(html.contains(r#"href="/jobs""#), "{html}");

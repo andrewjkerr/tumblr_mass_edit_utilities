@@ -84,10 +84,14 @@
     .post-meta { display: block; font-size: .85rem; color: var(--muted); margin-top: 2px; }
     .tag { color: var(--link); }
     button:disabled { opacity: .5; cursor: not-allowed; }
-    .lastjob { border: 1px solid var(--line); border-radius: 14px; padding: 4px 18px 16px; margin: 0 0 1.5em; background: var(--bg); }
-    .lastjob h2 { margin: .8em 0 .6em; font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-    .lastjob-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 18px; }
-    .lastjob .actions { margin-top: 0; }
+    .lastjob { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin: 0 0 1.5em; background: var(--bg); }
+    .lastjob-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+    .lastjob .eyebrow { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .lastjob .kind { color: var(--muted); font-size: .9rem; text-transform: lowercase; }
+    .lastjob .note { font-size: .9rem; }
+    .lastjob-actions { display: flex; align-items: center; gap: 14px; font-size: .95rem; }
+    .btn.small { padding: .35em 1em; font-size: .9rem; }
+    .pill.small { font-size: .72rem; padding: .05em .65em; }
     .joblist { list-style: none; padding: 0; margin: 0 0 1em; display: grid; gap: 10px; }
     .joblist li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; margin: 0; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 12px; margin: 0 0 1.2em; }

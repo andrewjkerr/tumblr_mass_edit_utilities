@@ -6,7 +6,7 @@
 {% if let Some(last) = last_job %}
 <section class="lastjob" aria-label="Last job">
   <div class="lastjob-main">
-    <div class="lastjob-title"><span class="eyebrow">Last job</span> <a href="/jobs/{{ last.summary.id }}"><strong>{{ last.summary.blog }}</strong></a> <span class="kind">{{ last.summary.kind_label }}</span> <span class="pill small">{{ last.summary.status_label }}</span></div>
+    <div class="lastjob-title"><span class="eyebrow">Last job</span> <a href="/jobs/{{ last.summary.id }}"><strong>{{ last.summary.blog }}</strong></a> <span class="pill small outline">{{ last.summary.kind_label }}</span> <span class="pill small">{{ last.summary.status_label }}</span></div>
     <div class="note">{{ last.summary.result }} · {{ last.summary.when }}</div>
   </div>
   <div class="lastjob-actions">

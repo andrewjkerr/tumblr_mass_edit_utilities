@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -45,6 +45,44 @@ async fn own_blog(state: &AppState, user: &CurrentUser, name: &str) -> Result<Bl
         .into_iter()
         .find(|blog| blog.name.eq_ignore_ascii_case(name.trim()))
         .ok_or_else(not_found)
+}
+
+/// A blog's avatar, fetched with the user's own Tumblr token (so private blogs work) and
+/// passed on to the browser. Anything that goes wrong is a plain 404, which the dashboard turns
+/// into a lock icon.
+pub async fn avatar(
+    user: CurrentUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Response {
+    let blog = match own_blog(&state, &user, &name).await {
+        Ok(blog) => blog,
+        Err(response) => return response,
+    };
+    let api = HttpTumblr::new(
+        state.http.clone(),
+        Arc::clone(&state.config),
+        state.pool.clone(),
+    );
+    match api.avatar(user.id, &blog.name, 96).await {
+        Ok(avatar) => (
+            [
+                (header::CONTENT_TYPE, avatar.content_type),
+                // The picture is for this user only, but the browser may keep it for a day.
+                (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+                (
+                    header::HeaderName::from_static("x-content-type-options"),
+                    "nosniff".to_string(),
+                ),
+            ],
+            avatar.bytes,
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::debug!(%err, blog = %blog.name, "no avatar");
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
 }
 
 /// Everything the progress fragment and the job page show about a job.

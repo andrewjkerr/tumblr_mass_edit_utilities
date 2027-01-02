@@ -342,6 +342,87 @@ impl HttpTumblr {
     }
 }
 
+/// A blog's avatar picture, as Tumblr sent it.
+pub struct Avatar {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Avatars are small; anything bigger than this is not one.
+const MAX_AVATAR_BYTES: usize = 1024 * 1024;
+
+impl HttpTumblr {
+    /// `GET /v2/blog/{blog}/avatar/{size}` with the user's token, so blogs that are not
+    /// public still give up their picture. Tumblr answers with a redirect to the image, which
+    /// `reqwest` follows; it drops the `Authorization` header when the redirect goes to
+    /// another host (Tumblr's image servers), so the token is never sent there.
+    ///
+    /// Only real images come back: whatever else Tumblr sent (an error page, say) is refused,
+    /// because this is served from our own address.
+    pub async fn avatar(&self, user: UserId, blog: &str, size: u32) -> Result<Avatar, TumblrError> {
+        let url = api_url(
+            &self.cfg,
+            &format!("v2/blog/{}/avatar/{size}", full_blog_name(blog)),
+        )?;
+
+        let mut rejected: Option<SecretString> = None;
+        for _ in 0..2 {
+            let token = self.access_token(user, rejected.as_ref()).await?;
+            self.budget.acquire(Some(user)).await?;
+            let response = self
+                .http
+                .get(url.clone())
+                .bearer_auth(token.expose_secret())
+                .send()
+                .await?;
+            let status = response.status();
+            if status.as_u16() == 401 {
+                rejected = Some(token);
+                continue;
+            }
+            if status.as_u16() == 429 {
+                self.budget.note_rate_limited();
+                return Err(TumblrError::RateLimited);
+            }
+            if !status.is_success() {
+                return Err(TumblrError::Api {
+                    status: status.as_u16(),
+                    message: "no avatar".to_string(),
+                });
+            }
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| {
+                    v.split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .unwrap_or_default();
+            if !matches!(
+                content_type.as_str(),
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            ) {
+                return Err(TumblrError::Decode(format!(
+                    "avatar is not an image ({content_type})"
+                )));
+            }
+            let bytes = response.bytes().await?;
+            if bytes.len() > MAX_AVATAR_BYTES {
+                return Err(TumblrError::Decode("avatar is too large".to_string()));
+            }
+            return Ok(Avatar {
+                content_type,
+                bytes: bytes.to_vec(),
+            });
+        }
+        Err(TumblrError::Unauthorized)
+    }
+}
+
 impl TumblrApi for HttpTumblr {
     async fn user_info(&self, user: UserId) -> Result<UserInfo, TumblrError> {
         let url = api_url(&self.cfg, "v2/user/info")?;

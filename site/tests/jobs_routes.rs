@@ -94,10 +94,7 @@ async fn each_blog_on_the_dashboard_shows_its_avatar(pool: PgPool) {
 
     let html = body_string(send(&app, get_req("/dashboard", Some(&cookie))).await).await;
 
-    assert!(
-        html.contains("https://api.tumblr.com/v2/blog/alice-blog.tumblr.com/avatar/96"),
-        "{html}"
-    );
+    assert!(html.contains(r#"src="/blogs/alice-blog/avatar""#), "{html}");
     // Private blogs have no public avatar; a failed image turns into a lock.
     assert!(html.contains("classList.add('locked')"), "{html}");
     assert!(html.contains(".avatar.locked::after"), "{html}");
@@ -548,4 +545,112 @@ async fn live_jobs_are_refused_while_edits_are_switched_off_but_dry_runs_are_fin
     .await;
     assert_eq!(dry.status(), StatusCode::SEE_OTHER);
     assert_eq!(job_count(&pool).await, 1);
+}
+
+// ---- avatars, fetched with the user's own token so private blogs work ----
+
+const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 1, 2, 3];
+
+async fn raw_body(response: axum::http::Response<axum::body::Body>) -> Vec<u8> {
+    use http_body_util::BodyExt;
+    response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec()
+}
+
+#[sqlx::test]
+async fn the_avatar_is_fetched_with_the_users_token_and_passed_on(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/blog/alice-blog.tumblr.com/avatar/96"))
+        .and(wiremock::matchers::header("authorization", "Bearer access"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(PNG, "image/png"))
+        .expect(1)
+        .mount(&tumblr)
+        .await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert!(
+        response.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("private")
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(raw_body(response).await, PNG);
+}
+
+#[sqlx::test]
+async fn another_users_blog_avatar_is_not_found_and_tumblr_is_not_asked(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(PNG, "image/png"))
+        .expect(0)
+        .mount(&tumblr)
+        .await;
+    make_user(&pool, "alice", "alice-blog").await;
+    let bob = make_user(&pool, "bob", "bob-blog").await;
+    store_tokens(&pool, bob).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, bob).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn an_answer_that_is_not_an_image_is_never_passed_on(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("<script>alert(1)</script>", "text/html"),
+        )
+        .mount(&tumblr)
+        .await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn a_tumblr_error_for_the_avatar_is_a_plain_not_found(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(420))
+        .mount(&tumblr)
+        .await;
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    store_tokens(&pool, alice).await;
+    let app = app(pool, Some(&tumblr));
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn the_avatar_needs_a_login(pool: PgPool) {
+    let app = app(pool, None);
+
+    let response = send(&app, get_req("/blogs/alice-blog/avatar", None)).await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }

@@ -39,6 +39,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/callback", get(login::callback))
         .route("/auth/logout", post(session::logout))
         .route("/blogs/{name}/privatize", get(jobs_routes::privatize_form))
+        .route("/blogs/{name}/avatar", get(jobs_routes::avatar))
         .route("/jobs", post(jobs_routes::create))
         .route("/jobs/{id}", get(jobs_routes::show))
         .route("/jobs/{id}/progress", get(jobs_routes::progress))

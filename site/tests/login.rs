@@ -230,12 +230,7 @@ async fn callback_with_user_not_on_allowlist_shows_not_invited_and_stores_nothin
     .await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(
-        body_string(response)
-            .await
-            .to_lowercase()
-            .contains("not invited")
-    );
+    assert!(body_string(response).await.contains("invite list"));
     assert_eq!(user_count(&pool).await, 0);
     let connections: i64 = sqlx::query_scalar("SELECT count(*) FROM tumblr_connections")
         .fetch_one(&pool)
@@ -266,7 +261,7 @@ async fn callback_when_token_exchange_fails_shows_error_page(pool: PgPool) {
     .await;
 
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    assert!(body_string(response).await.contains("Could not log in"));
+    assert!(body_string(response).await.contains("accept the login"));
     assert_eq!(user_count(&pool).await, 0);
 }
 
@@ -287,7 +282,7 @@ async fn callback_with_error_param_shows_cancelled_page(pool: PgPool) {
     .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(body_string(response).await.contains("cancelled"));
+    assert!(body_string(response).await.contains("approve access"));
 }
 
 #[sqlx::test]

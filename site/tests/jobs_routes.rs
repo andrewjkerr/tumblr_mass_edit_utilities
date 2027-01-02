@@ -373,7 +373,7 @@ async fn progress_fragment_shows_waiting_message_when_budget_exhausted(pool: PgP
     .await;
 
     assert!(
-        html.contains("Waiting for API budget, resumes about"),
+        html.contains("Waiting for room under Tumblr's limits"),
         "{html}"
     );
     assert!(html.contains("UTC"));
@@ -395,7 +395,7 @@ async fn a_queued_job_that_is_due_shows_no_waiting_message(pool: PgPool) {
     )
     .await;
 
-    assert!(!html.contains("Waiting for API budget"));
+    assert!(!html.contains("Waiting for room under"));
 }
 
 #[sqlx::test]
@@ -456,7 +456,7 @@ async fn estimate_page_shows_post_count_a_labelled_estimate_and_the_warning(pool
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_string(response).await;
     assert!(html.contains("4321"), "{html}");
-    assert!(html.contains("estimate"));
+    assert!(html.contains("Estimated time"), "{html}");
     assert!(html.contains("There is no undo"));
     assert!(html.contains(r#"action="/jobs""#));
 }
@@ -476,7 +476,7 @@ async fn estimate_page_still_works_when_tumblr_cannot_be_reached(pool: PgPool) {
     let response = send(&app, get_req("/blogs/alice-blog/privatize", Some(&cookie))).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(body_string(response).await.contains("no estimate"));
+    assert!(body_string(response).await.contains("no time estimate"));
 }
 
 #[sqlx::test]
@@ -1071,4 +1071,55 @@ async fn a_finished_dry_run_shows_its_posts_and_one_with_nothing_found_does_not(
         .unwrap();
     let html = body_string(send(&app, get_req(&progress, Some(&cookie))).await).await;
     assert!(!html.contains(r#"name="post""#), "{html}");
+}
+
+#[sqlx::test]
+async fn a_form_with_a_wrong_security_token_says_the_page_expired(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[
+                ("csrf", "stale"),
+                ("blog", "alice-blog"),
+                ("confirm", "alice-blog"),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let html = body_string(response).await;
+    assert!(html.contains("Page expired"), "{html}");
+    assert!(html.contains("Reload the page"), "{html}");
+    assert!(html.contains("Nothing was changed"), "{html}");
+}
+
+#[sqlx::test]
+async fn a_blog_name_mismatch_says_what_to_type_and_that_nothing_started(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    let response = send(
+        &app,
+        post_form(
+            "/jobs",
+            &cookie,
+            form(&[("csrf", &csrf), ("blog", "alice-blog"), ("confirm", "oops")]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let html = body_string(response).await;
+    assert!(html.contains("Nothing was started"), "{html}");
+    assert!(html.contains("Type alice-blog exactly"), "{html}");
+    assert_eq!(job_count(&pool).await, 0);
 }

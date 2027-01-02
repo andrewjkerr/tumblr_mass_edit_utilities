@@ -36,7 +36,7 @@ fn server_error() -> Response {
     error_page(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Something went wrong",
-        "Please try again in a moment.",
+        "Nothing was changed. Try again in a moment.",
     )
 }
 
@@ -82,7 +82,8 @@ pub async fn callback(
     session: Session,
     Query(params): Query<CallbackParams>,
 ) -> Response {
-    let bad_request = |message: &str| error_page(StatusCode::BAD_REQUEST, "Login failed", message);
+    let bad_request =
+        |message: &str| error_page(StatusCode::BAD_REQUEST, "Login didn't finish", message);
 
     // `remove` takes the value out of the session: a `state` can be used only once.
     let (stored_state, verifier) = match (
@@ -97,21 +98,23 @@ pub async fn callback(
         _ => false,
     };
     if !state_matches {
-        return bad_request("Your login session expired or was not valid. Please start again.");
+        return bad_request(
+            "That login link expired or isn't valid. Log in again from the home page.",
+        );
     }
 
     if params.error.is_some() {
-        return bad_request("The Tumblr login was cancelled.");
+        return bad_request("You didn't approve access on Tumblr. Log in again when you're ready.");
     }
     let Some(code) = params.code else {
-        return bad_request("Tumblr did not send a login code. Please start again.");
+        return bad_request("Tumblr didn't send back a login code. Log in again.");
     };
 
     let bad_gateway = || {
         error_page(
             StatusCode::BAD_GATEWAY,
-            "Login failed",
-            "Could not log in with Tumblr. Please try again.",
+            "Login didn't finish",
+            "Tumblr didn't accept the login. Try again, and if it keeps failing, Tumblr may be having problems.",
         )
     };
 
@@ -138,8 +141,8 @@ pub async fn callback(
         tracing::info!(name = %info.name, "login refused: not on the allow-list");
         return error_page(
             StatusCode::FORBIDDEN,
-            "Not invited",
-            "This site is invite-only and your Tumblr account is not on the list yet.",
+            "Invite only",
+            "Your Tumblr account isn't on the invite list. Ask the site owner to add it.",
         );
     }
 

@@ -30,7 +30,7 @@
 <h2>Delete my data</h2>
 <form method="post" action="/account/delete">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <p>This removes your account, your saved Tumblr login, your jobs and the list of posts we changed. It does not undo anything already done to your posts.</p>
+  <p>Deletes your account, saved Tumblr login, jobs and change log. Posts already made private stay private.</p>
   <p><label>Type your Tumblr username (<code>{{ tumblr_name }}</code>) to confirm: <input type="text" name="confirm" autocomplete="off"></label></p>
   <button class="danger" type="submit">Delete my data</button>
 </form>

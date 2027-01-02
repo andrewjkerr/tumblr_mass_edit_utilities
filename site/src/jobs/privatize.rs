@@ -130,7 +130,7 @@ impl<A: TumblrApi> PrivatizeRunner<A> {
             progress.review_capped = true;
             progress.pending_next = None;
             progress.stopped = Some(format!(
-                "too many posts match to review one by one (over {}): add a tag to narrow it",
+                "Over {} posts match, which is too many to list. Add a tag to narrow it.",
                 self.review_cap
             ));
         }

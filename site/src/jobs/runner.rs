@@ -39,7 +39,27 @@ impl From<&TumblrError> for StepOutcome {
             // Our own budget is used up: come back when it has room again.
             TumblrError::BudgetExhausted { retry_at, .. } => StepOutcome::WaitUntil(*retry_at),
             // Anything else might be temporary: try again with a delay.
-            other => StepOutcome::Retry(other.to_string()),
+            other => StepOutcome::Retry(describe(other)),
+        }
+    }
+}
+
+/// A Tumblr problem in words for the person watching the job. (The technical detail is in
+/// the logs, not here.)
+fn describe(error: &TumblrError) -> String {
+    match error {
+        TumblrError::Network(_) => "Couldn't reach Tumblr.".to_string(),
+        TumblrError::Api { status, .. } if *status >= 500 => {
+            format!("Tumblr had a problem on its side (error {status}).")
+        }
+        TumblrError::Api { status, .. } => format!("Tumblr refused a request (error {status})."),
+        TumblrError::Decode(_) => "Tumblr sent a reply we couldn't read.".to_string(),
+        TumblrError::Storage(_) => "Couldn't read your saved Tumblr login.".to_string(),
+        // The cases below are handled before this is called; the wording is a fallback.
+        TumblrError::Unauthorized => "Your Tumblr login expired.".to_string(),
+        TumblrError::RateLimited => "Tumblr's rate limit was reached.".to_string(),
+        TumblrError::BudgetExhausted { .. } => {
+            "Waiting for room under Tumblr's limits.".to_string()
         }
     }
 }
@@ -134,7 +154,10 @@ async fn record_outcome(
     outcome: anyhow::Result<StepOutcome>,
 ) -> Result<(), sqlx::Error> {
     // A step that blew up is just a step that should be retried.
-    let outcome = outcome.unwrap_or_else(|err| StepOutcome::Retry(format!("{err:#}")));
+    let outcome = outcome.unwrap_or_else(|err| {
+        tracing::warn!(%err, job = %job.id, "a job step failed");
+        StepOutcome::Retry("Something went wrong on our side.".to_string())
+    });
 
     // If the user cancelled while the step was running, stop here rather than carry on.
     if outcome != StepOutcome::Done && queue::is_cancel_requested(pool, job.id).await? {

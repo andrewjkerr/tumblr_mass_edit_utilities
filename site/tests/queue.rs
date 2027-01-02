@@ -432,7 +432,10 @@ async fn a_runner_error_is_treated_as_a_retry_not_a_failure(pool: PgPool) {
         .unwrap();
     assert_eq!(after.status, JobStatus::Queued);
     assert_eq!(after.attempts, 1);
-    assert!(after.last_error.unwrap().contains("kaboom"));
+    // People see a plain sentence; the technical detail goes to the log.
+    let message = after.last_error.unwrap();
+    assert!(message.contains("went wrong on our side"), "{message}");
+    assert!(!message.contains("kaboom"));
 }
 
 /// A runner that cancels its own job part-way through the step, like a user clicking "cancel"

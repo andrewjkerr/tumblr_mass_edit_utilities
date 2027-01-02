@@ -97,7 +97,7 @@ pub struct LogoutForm {
 
 pub async fn logout(session: Session, Form(form): Form<LogoutForm>) -> Response {
     if let Err(status) = csrf::verify(&session, &form.csrf).await {
-        return status.into_response();
+        return crate::web::pages::csrf_rejected(status);
     }
     // `flush` deletes the session from the database and clears the cookie.
     if let Err(err) = session.flush().await {

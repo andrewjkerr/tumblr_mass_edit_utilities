@@ -30,8 +30,8 @@ fn server_error(what: &str, err: impl std::fmt::Display) -> Response {
 fn not_found() -> Response {
     error_page(
         StatusCode::NOT_FOUND,
-        "Not found",
-        "We could not find that page.",
+        "Page not found",
+        "We couldn't find that page.",
     )
 }
 
@@ -231,7 +231,7 @@ pub async fn create(
     Form(form): Form<CreateJobForm>,
 ) -> Response {
     if let Err(status) = csrf::verify(&session, &form.csrf).await {
-        return status.into_response();
+        return crate::web::pages::csrf_rejected(status);
     }
     // Ownership is checked before anything else about the form, so another user's blog is
     // a 404 whatever else was submitted.
@@ -242,8 +242,11 @@ pub async fn create(
     if !form.confirm.trim().eq_ignore_ascii_case(&blog.name) {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Confirmation did not match",
-            "Type the blog's name exactly to confirm, then try again.",
+            "Blog name didn't match",
+            &format!(
+                "Nothing was started. Type {} exactly, then try again.",
+                blog.name
+            ),
         );
     }
 
@@ -251,8 +254,8 @@ pub async fn create(
     if !dry_run && !state.config.allow_edits {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Live edits are switched off",
-            "This site is still being checked against Tumblr, so only dry runs are allowed for now.",
+            "Live edits are off",
+            "Only dry runs work until the site owner turns live edits on. A dry run edits nothing.",
         );
     }
 
@@ -328,7 +331,7 @@ fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
     JobView {
         id: job.id,
         blog: job.params["blog"].as_str().unwrap_or_default().to_string(),
-        status_label: job.status.as_str().replace('_', " "),
+        status_label: status_label(job.status).to_string(),
         dry_run: job.params["dry_run"].as_bool().unwrap_or(false),
         waiting_until,
         pages: number("pages"),
@@ -411,7 +414,7 @@ async fn control(
     action: Action,
 ) -> Response {
     if let Err(status) = csrf::verify(&session, &form.csrf).await {
-        return status.into_response();
+        return crate::web::pages::csrf_rejected(status);
     }
     // Someone else's job (or none at all) is a 404 and nothing is touched.
     match jobs::find_for_user(&state.pool, user.id, id).await {
@@ -528,7 +531,7 @@ pub async fn start_reviewed(
         }
     }
     if let Err(status) = csrf::verify(&session, &csrf_token).await {
-        return status.into_response();
+        return crate::web::pages::csrf_rejected(status);
     }
     let (job, found) = match reviewable_job(&state, &user, id).await {
         Ok(found) => found,
@@ -537,23 +540,23 @@ pub async fn start_reviewed(
     if job.status != JobStatus::Done {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Still searching",
-            "The dry run has not finished, so the list may still grow. Wait for it to finish, then try again.",
+            "Dry run still going",
+            "Wait until it finishes, then start the change.",
         );
     }
     if !state.config.allow_edits {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Live edits are switched off",
-            "This site is still being checked against Tumblr, so only dry runs are allowed for now.",
+            "Live edits are off",
+            "Only dry runs work until the site owner turns live edits on. A dry run edits nothing.",
         );
     }
     let blog = job.params["blog"].as_str().unwrap_or_default().to_string();
     if !confirm.trim().eq_ignore_ascii_case(&blog) {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Confirmation did not match",
-            "Type the blog's name exactly to confirm, then try again.",
+            "Blog name didn't match",
+            &format!("Nothing was started. Type {blog} exactly, then try again."),
         );
     }
 
@@ -566,8 +569,8 @@ pub async fn start_reviewed(
     if chosen.is_empty() {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Nothing selected",
-            "Leave at least one post checked, then try again.",
+            "No posts selected",
+            "Check at least one post, then try again.",
         );
     }
 
@@ -588,6 +591,14 @@ pub async fn start_reviewed(
             Redirect::to(&format!("/jobs/{}", job.id)).into_response()
         }
         Err(err) => server_error("could not start the job", err),
+    }
+}
+
+/// A job's status as the person sees it.
+fn status_label(status: JobStatus) -> &'static str {
+    match status {
+        JobStatus::NeedsReauth => "reconnect needed",
+        other => other.as_str(),
     }
 }
 
@@ -640,7 +651,7 @@ pub fn summarize(job: &Job) -> JobSummary {
         id: job.id,
         blog: job.params["blog"].as_str().unwrap_or_default().to_string(),
         kind_label: if dry_run { "Dry run" } else { "Live run" },
-        status_label: job.status.as_str().replace('_', " "),
+        status_label: status_label(job.status).to_string(),
         result: if dry_run {
             format!("{} found", posts(number("would_change")))
         } else {

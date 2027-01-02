@@ -35,13 +35,13 @@ pub async fn delete(
     Form(form): Form<DeleteForm>,
 ) -> Response {
     if let Err(status) = csrf::verify(&session, &form.csrf).await {
-        return status.into_response();
+        return crate::web::pages::csrf_rejected(status);
     }
     if !form.confirm.trim().eq_ignore_ascii_case(&user.tumblr_name) {
         return error_page(
             StatusCode::BAD_REQUEST,
-            "Confirmation did not match",
-            "Type your Tumblr username exactly to confirm, then try again.",
+            "Username didn't match",
+            "Nothing was deleted. Type your Tumblr username exactly as shown, then try again.",
         );
     }
 

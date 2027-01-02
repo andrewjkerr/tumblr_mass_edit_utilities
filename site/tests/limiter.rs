@@ -266,6 +266,20 @@ fn tumblr_429_maps_to_waiting_about_an_hour() {
 }
 
 #[test]
+fn a_tumblr_error_page_is_never_shown_to_the_user_as_raw_text() {
+    let html_error = TumblrError::Api {
+        status: 502,
+        message: "<html><body>Bad Gateway nginx/1.2</body></html>".into(),
+    };
+
+    let StepOutcome::Retry(message) = StepOutcome::from(&html_error) else {
+        panic!("a 502 should be retried");
+    };
+
+    assert_eq!(message, "Tumblr had a problem on its side (error 502).");
+}
+
+#[test]
 fn unauthorized_maps_to_needs_reauth_and_other_errors_to_retry() {
     assert_eq!(
         StepOutcome::from(&TumblrError::Unauthorized),

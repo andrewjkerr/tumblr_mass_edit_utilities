@@ -114,6 +114,24 @@ pub fn error_page(status: StatusCode, title: &str, message: &str) -> Response {
 }
 
 /// The landing page, or the dashboard for someone who is already logged in.
+/// The answer to a form whose security token was missing or wrong (usually a page that was
+/// open for a long time), or that could not be checked.
+pub fn csrf_rejected(status: StatusCode) -> Response {
+    if status == StatusCode::FORBIDDEN {
+        error_page(
+            status,
+            "Page expired",
+            "Reload the page and try again. Nothing was changed.",
+        )
+    } else {
+        error_page(
+            status,
+            "Something went wrong",
+            "Nothing was changed. Try again in a moment.",
+        )
+    }
+}
+
 pub async fn home(session: Session, State(state): State<AppState>) -> Response {
     if let Some(id) = logged_in_user_id(&session).await
         && matches!(users::find(&state.pool, id).await, Ok(Some(_)))

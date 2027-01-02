@@ -74,8 +74,8 @@ pub async fn limit_login(
     if limiter.limiter.check_key(&ip).is_err() {
         let mut response = error_page(
             StatusCode::TOO_MANY_REQUESTS,
-            "Too many attempts",
-            "Please wait a minute and try again.",
+            "Too many login attempts",
+            "Wait a minute, then try again.",
         );
         response
             .headers_mut()

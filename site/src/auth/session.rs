@@ -45,6 +45,12 @@ pub async fn login(session: &Session, user_id: Uuid) -> Result<(), tower_session
     session.insert(USER_ID_KEY, user_id).await
 }
 
+/// The ID of the logged-in user, if this session has one. (Does not check that the account
+/// still exists; [`CurrentUser`] does.)
+pub async fn logged_in_user_id(session: &Session) -> Option<Uuid> {
+    session.get::<Uuid>(USER_ID_KEY).await.ok().flatten()
+}
+
 /// An axum "extractor": add `user: CurrentUser` to a handler's arguments and axum runs this
 /// first. Anonymous visitors are redirected to the home page and the handler never runs.
 pub struct CurrentUser {

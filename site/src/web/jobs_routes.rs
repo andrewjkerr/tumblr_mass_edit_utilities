@@ -117,6 +117,8 @@ pub struct JobView {
     pub can_cancel: bool,
     /// A finished dry run with a list of posts to go through.
     pub can_review: bool,
+    /// How many posts the dry run has saved for review so far.
+    pub reviewable: i64,
     /// For the buttons' forms.
     pub csrf: String,
 }
@@ -317,10 +319,8 @@ fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
         last_error: job.last_error.clone(),
         stopped: job.progress["stopped"].as_str().map(str::to_string),
         active: !job.status.is_finished(),
-        can_review: job.params["dry_run"].as_bool().unwrap_or(false)
-            && job.status == JobStatus::Done
-            && reviewable > 0
-            && !job.progress["review_capped"].as_bool().unwrap_or(false),
+        can_review: can_review(job, reviewable),
+        reviewable,
         can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
         can_resume: job.status == JobStatus::Paused,
         can_cancel: !job.status.is_finished(),
@@ -459,10 +459,12 @@ pub struct ReviewTemplate {
     pub csrf: String,
     pub posts: Vec<ReviewPost>,
     pub edits_enabled: bool,
+    /// The dry run has finished, so the list is complete and a live job can be started.
+    pub finished: bool,
     pub needs_reauth: bool,
 }
 
-/// A finished dry run of this user's, with its saved posts. Anything else is a 404.
+/// A dry run of this user's (going or finished), with its saved posts. Anything else is a 404.
 async fn reviewable_job(
     state: &AppState,
     user: &CurrentUser,
@@ -472,15 +474,10 @@ async fn reviewable_job(
         .await
         .map_err(|err| server_error("could not load job", err))?
         .ok_or_else(not_found)?;
-    let is_finished_dry_run =
-        job.params["dry_run"].as_bool().unwrap_or(false) && job.status == JobStatus::Done;
-    if !is_finished_dry_run || job.progress["review_capped"].as_bool().unwrap_or(false) {
-        return Err(not_found());
-    }
     let posts = candidates::list(&state.pool, job.id)
         .await
         .map_err(|err| server_error("could not load the posts", err))?;
-    if posts.is_empty() {
+    if !can_review(&job, posts.len() as i64) {
         return Err(not_found());
     }
     Ok((job, posts))
@@ -515,6 +512,7 @@ pub async fn review(
             })
             .collect(),
         edits_enabled: state.config.allow_edits,
+        finished: job.status == JobStatus::Done,
         needs_reauth: reauth_needed(&state, &user).await,
     })
 }
@@ -549,6 +547,13 @@ pub async fn start_reviewed(
         Ok(found) => found,
         Err(response) => return response,
     };
+    if job.status != JobStatus::Done {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Still searching",
+            "The dry run has not finished, so the list may still grow. Wait for it to finish, then try again.",
+        );
+    }
     if !state.config.allow_edits {
         return error_page(
             StatusCode::BAD_REQUEST,
@@ -597,4 +602,84 @@ pub async fn start_reviewed(
         }
         Err(err) => server_error("could not start the job", err),
     }
+}
+
+/// Can the user look at this job's posts? A dry run that is going, or finished, with a list
+/// that is not cut short.
+pub fn can_review(job: &Job, reviewable: i64) -> bool {
+    job.params["dry_run"].as_bool().unwrap_or(false)
+        && matches!(
+            job.status,
+            JobStatus::Queued | JobStatus::Running | JobStatus::Paused | JobStatus::Done
+        )
+        && reviewable > 0
+        && !job.progress["review_capped"].as_bool().unwrap_or(false)
+}
+
+// ---- the list of jobs, and the short summary used on the dashboard ----
+
+/// A job in a few words, for lists.
+pub struct JobSummary {
+    pub id: Uuid,
+    pub blog: String,
+    /// "Dry run" or "Live run".
+    pub kind_label: &'static str,
+    pub status_label: String,
+    /// "14 posts made private" or "2 posts would be made private".
+    pub result: String,
+    /// "Jan 2, 04:28 UTC".
+    pub when: String,
+}
+
+fn posts(n: i64) -> String {
+    if n == 1 {
+        "1 post".to_string()
+    } else {
+        format!("{n} posts")
+    }
+}
+
+pub fn summarize(job: &Job) -> JobSummary {
+    let number = |key: &str| job.progress[key].as_i64().unwrap_or(0);
+    let dry_run = job.params["dry_run"].as_bool().unwrap_or(false);
+    let when = job
+        .created_at
+        .to_offset(time::UtcOffset::UTC)
+        .format(time::macros::format_description!(
+            "[month repr:short] [day padding:none], [hour]:[minute] UTC"
+        ))
+        .unwrap_or_default();
+    JobSummary {
+        id: job.id,
+        blog: job.params["blog"].as_str().unwrap_or_default().to_string(),
+        kind_label: if dry_run { "Dry run" } else { "Live run" },
+        status_label: job.status.as_str().replace('_', " "),
+        result: if dry_run {
+            format!("{} would be made private", posts(number("would_change")))
+        } else {
+            format!("{} made private", posts(number("changed")))
+        },
+        when,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "jobs.html")]
+pub struct JobsTemplate {
+    pub jobs: Vec<JobSummary>,
+    pub needs_reauth: bool,
+}
+
+/// How many jobs the list shows.
+const JOBS_SHOWN: i64 = 100;
+
+pub async fn list(user: CurrentUser, State(state): State<AppState>) -> Response {
+    let found = match jobs::recent_for_user(&state.pool, user.id, JOBS_SHOWN).await {
+        Ok(found) => found,
+        Err(err) => return server_error("could not load jobs", err),
+    };
+    render(JobsTemplate {
+        jobs: found.iter().map(summarize).collect(),
+        needs_reauth: reauth_needed(&state, &user).await,
+    })
 }

@@ -794,17 +794,124 @@ async fn someone_elses_review_page_is_not_found(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_dry_run_that_is_not_finished_has_no_review_page(pool: PgPool) {
+async fn a_dry_run_still_running_can_be_looked_at_but_not_started(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;
     let dry = finished_dry_run(&pool, alice, "running", &["11"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+    let before = job_count(&pool).await;
+
+    let page = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = body_string(page).await;
+    assert!(html.contains("still searching"), "{html}");
+    assert!(html.contains("words of post 11"), "{html}");
+
+    let start = send(
+        &app,
+        post_form(
+            &format!("/jobs/{dry}/review"),
+            &cookie,
+            form(&[("csrf", &csrf), ("confirm", "alice-blog"), ("post", "11")]),
+        ),
+    )
+    .await;
+    assert_eq!(start.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(job_count(&pool).await, before);
+}
+
+#[sqlx::test]
+async fn the_review_link_shows_while_the_dry_run_is_still_going(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "running", &["11", "22"]).await;
     let app = app(pool, None);
     let cookie = login_cookie(&app, alice).await;
 
-    let response = send(&app, get_req(&format!("/jobs/{dry}/review"), Some(&cookie))).await;
+    let html = body_string(
+        send(
+            &app,
+            get_req(&format!("/jobs/{dry}/progress"), Some(&cookie)),
+        )
+        .await,
+    )
+    .await;
 
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(html.contains(&format!("/jobs/{dry}/review")), "{html}");
+    assert!(html.contains("found so far"), "{html}");
 }
 
+// ---- home, the last job, and the list of all jobs ----
+
+#[sqlx::test]
+async fn home_sends_a_logged_in_user_to_the_dashboard(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let logged_in = send(&app, get_req("/", Some(&cookie))).await;
+    let anonymous = send(&app, get_req("/", None)).await;
+
+    assert_eq!(logged_in.status(), StatusCode::SEE_OTHER);
+    assert_eq!(logged_in.headers()[header::LOCATION], "/dashboard");
+    assert_eq!(anonymous.status(), StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn the_dashboard_shows_the_last_job_with_details_and_a_link_to_all_jobs(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let dry = finished_dry_run(&pool, alice, "done", &["11", "22"]).await;
+    sqlx::query("UPDATE jobs SET progress = '{\"pages\": 1, \"would_change\": 2}' WHERE id = $1")
+        .bind(dry)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html = body_string(send(&app, get_req("/dashboard", Some(&cookie))).await).await;
+
+    assert!(html.contains("Last job"), "{html}");
+    assert!(html.contains("Dry run"), "{html}");
+    assert!(html.contains("2 posts would be made private"), "{html}");
+    assert!(html.contains(&format!("/jobs/{dry}\"")), "{html}");
+    assert!(html.contains(&format!("/jobs/{dry}/review")), "{html}");
+    assert!(html.contains(r#"href="/jobs""#), "{html}");
+}
+
+#[sqlx::test]
+async fn the_jobs_page_lists_only_my_jobs_newest_first(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let bob = make_user(&pool, "bob", "bob-blog").await;
+    let older = finished_dry_run(&pool, alice, "done", &["1"]).await;
+    sqlx::query("UPDATE jobs SET created_at = now() - interval '1 day' WHERE id = $1")
+        .bind(older)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let newer = finished_dry_run(&pool, alice, "failed", &["2"]).await;
+    let others = finished_dry_run(&pool, bob, "done", &["3"]).await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let response = send(&app, get_req("/jobs", Some(&cookie))).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_string(response).await;
+    let newer_at = html.find(&format!("/jobs/{newer}\"")).expect("newer job");
+    let older_at = html.find(&format!("/jobs/{older}\"")).expect("older job");
+    assert!(newer_at < older_at, "newest first");
+    assert!(!html.contains(&others.to_string()), "{html}");
+}
+
+#[sqlx::test]
+async fn the_jobs_page_needs_a_login(pool: PgPool) {
+    let app = app(pool, None);
+
+    let response = send(&app, get_req("/jobs", None)).await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
 #[sqlx::test]
 async fn submitting_the_review_starts_a_live_job_for_exactly_the_checked_posts(pool: PgPool) {
     let alice = make_user(&pool, "alice", "alice-blog").await;

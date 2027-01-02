@@ -84,6 +84,12 @@
     .post-meta { display: block; font-size: .85rem; color: var(--muted); margin-top: 2px; }
     .tag { color: var(--link); }
     button:disabled { opacity: .5; cursor: not-allowed; }
+    .lastjob { border: 1px solid var(--line); border-radius: 14px; padding: 4px 18px 16px; margin: 0 0 1.5em; background: var(--bg); }
+    .lastjob h2 { margin: .8em 0 .6em; font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .lastjob-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 18px; }
+    .lastjob .actions { margin-top: 0; }
+    .joblist { list-style: none; padding: 0; margin: 0 0 1em; display: grid; gap: 10px; }
+    .joblist li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; margin: 0; }
     .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 12px; margin: 0 0 1.2em; }
     .stat { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--bg); }
     .stat .num { display: block; font-size: 1.9rem; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }

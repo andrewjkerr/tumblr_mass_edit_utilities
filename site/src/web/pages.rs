@@ -4,12 +4,12 @@
 use askama::Template;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use tower_sessions::Session;
 
 use crate::auth::csrf;
-use crate::auth::session::CurrentUser;
-use crate::db::{jobs, users};
+use crate::auth::session::{CurrentUser, logged_in_user_id};
+use crate::db::{candidates, jobs, users};
 use crate::web::AppState;
 use crate::web::jobs_routes;
 
@@ -23,14 +23,15 @@ pub struct DashboardTemplate {
     pub tumblr_name: String,
     pub csrf: String,
     pub blogs: Vec<String>,
-    pub job_link: Option<JobLink>,
+    pub last_job: Option<LastJob>,
     pub needs_reauth: bool,
 }
 
-/// A link to the user's most recent job.
-pub struct JobLink {
-    pub id: uuid::Uuid,
-    pub label: String,
+/// The user's most recent job, for the card on the dashboard.
+pub struct LastJob {
+    pub summary: jobs_routes::JobSummary,
+    /// Show a "Review posts" button (a dry run with a list of posts).
+    pub can_review: bool,
 }
 
 pub async fn dashboard(
@@ -52,11 +53,15 @@ pub async fn dashboard(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let job_link = match jobs::latest_for_user(&state.pool, user.id).await {
-        Ok(job) => job.map(|job| JobLink {
-            id: job.id,
-            label: job.status.as_str().replace('_', " "),
-        }),
+    let last_job = match jobs::latest_for_user(&state.pool, user.id).await {
+        Ok(Some(job)) => {
+            let saved = candidates::count(&state.pool, job.id).await.unwrap_or(0);
+            Some(LastJob {
+                can_review: jobs_routes::can_review(&job, saved),
+                summary: jobs_routes::summarize(&job),
+            })
+        }
+        Ok(None) => None,
         Err(err) => {
             tracing::error!(%err, "could not load latest job");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -67,7 +72,7 @@ pub async fn dashboard(
         tumblr_name: user.tumblr_name,
         csrf,
         blogs,
-        job_link,
+        last_job,
         needs_reauth,
     })
 }
@@ -108,7 +113,13 @@ pub fn error_page(status: StatusCode, title: &str, message: &str) -> Response {
     response
 }
 
-pub async fn home() -> Response {
+/// The landing page, or the dashboard for someone who is already logged in.
+pub async fn home(session: Session, State(state): State<AppState>) -> Response {
+    if let Some(id) = logged_in_user_id(&session).await
+        && matches!(users::find(&state.pool, id).await, Ok(Some(_)))
+    {
+        return Redirect::to("/dashboard").into_response();
+    }
     render(HomeTemplate)
 }
 

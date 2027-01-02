@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}All jobs{% endblock %}
+{% block banner %}{% include "reauth_banner.html" %}{% endblock %}
+{% block content %}
+<h1>All jobs</h1>
+{% if jobs.is_empty() %}
+<p>You have not started any jobs yet.</p>
+{% else %}
+<ul class="joblist">
+{% for job in jobs %}
+  <li>
+    <div>
+      <div><a href="/jobs/{{ job.id }}"><strong>{{ job.blog }}</strong></a> · {{ job.kind_label }} <span class="pill">{{ job.status_label }}</span></div>
+      <div class="note">{{ job.result }} · {{ job.when }}</div>
+    </div>
+    <a href="/jobs/{{ job.id }}">View</a>
+  </li>
+{% endfor %}
+</ul>
+{% endif %}
+<p class="actions"><a href="/dashboard">Back to the dashboard</a></p>
+{% endblock %}

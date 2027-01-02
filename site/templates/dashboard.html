@@ -3,8 +3,21 @@
 {% block banner %}{% include "reauth_banner.html" %}{% endblock %}
 {% block content %}
 <h1>Hello, {{ tumblr_name }}</h1>
-{% if let Some(job) = job_link %}
-<p><a href="/jobs/{{ job.id }}">Your latest job ({{ job.label }})</a></p>
+{% if let Some(last) = last_job %}
+<section class="lastjob">
+  <h2>Last job</h2>
+  <div class="lastjob-row">
+    <div>
+      <div><strong>{{ last.summary.blog }}</strong> · {{ last.summary.kind_label }} <span class="pill">{{ last.summary.status_label }}</span></div>
+      <div class="note">{{ last.summary.result }} · {{ last.summary.when }}</div>
+    </div>
+    <div class="actions">
+      <a class="btn" href="/jobs/{{ last.summary.id }}">View</a>
+      {% if last.can_review %}<a class="btn" href="/jobs/{{ last.summary.id }}/review">Review posts</a>{% endif %}
+      <a href="/jobs">All jobs</a>
+    </div>
+  </div>
+</section>
 {% endif %}
 <h2>Your blogs</h2>
 <ul class="blogs">

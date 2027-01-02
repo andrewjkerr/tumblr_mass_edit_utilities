@@ -201,3 +201,23 @@ pub async fn latest_for_user(pool: &PgPool, user_id: Uuid) -> Result<Option<Job>
     .map(Job::try_from)
     .transpose()
 }
+
+/// The user's jobs, newest first.
+pub async fn recent_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Job>, sqlx::Error> {
+    sqlx::query_as::<_, JobRow>(concat!(
+        "SELECT ",
+        job_columns!(),
+        " FROM jobs WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2"
+    ))
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(Job::try_from)
+    .collect()
+}

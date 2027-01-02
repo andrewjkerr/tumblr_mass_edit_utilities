@@ -4,6 +4,9 @@
 {% block content %}
 <h1>Review posts: {{ blog }}</h1>
 <p>These posts would be made private. Uncheck any you want to leave alone, then start. Only the posts left checked are changed, and posts that appear later are never touched.</p>
+{% if !finished %}
+<p class="banner">The dry run is still searching, so this list may grow. Reload the page to see new posts. You can start the change once it has finished.</p>
+{% endif %}
 {% if !edits_enabled %}
 <p class="banner">Live edits are switched off while this site is being checked against Tumblr, so you can look at the list but not start the change yet.</p>
 {% endif %}
@@ -39,7 +42,7 @@
     function update() {
       var n = boxes.filter(function (b) { return b.checked; }).length;
       count.textContent = n + ' of ' + boxes.length + ' selected';
-      start.disabled = n === 0;
+      start.disabled = n === 0 || !{{ finished }};
     }
     boxes.forEach(function (b) { b.addEventListener('change', update); });
     document.getElementById('select-all').addEventListener('click', function () { boxes.forEach(function (b) { b.checked = true; }); update(); });

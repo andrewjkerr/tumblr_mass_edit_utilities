@@ -34,6 +34,10 @@ struct FakeState {
     /// `posts` fails with this (once).
     fail_posts_with: Option<TumblrError>,
     edit_calls: Vec<String>,
+    /// Posts `make_published` was called for.
+    publish_calls: Vec<String>,
+    /// `make_published` answers "out of budget".
+    publish_fails_with_budget: bool,
     posts_calls: usize,
     /// After this many successful edits, `make_private` answers "out of budget".
     budget_runs_out_after_edits: Option<usize>,
@@ -73,6 +77,10 @@ impl FakeTumblr {
 
     fn edit_calls(&self) -> Vec<String> {
         self.0.lock().unwrap().edit_calls.clone()
+    }
+
+    fn publish_calls(&self) -> Vec<String> {
+        self.0.lock().unwrap().publish_calls.clone()
     }
 
     fn fail_edit_of(&self, id: &str) {
@@ -172,6 +180,35 @@ impl TumblrApi for FakeTumblr {
             .find(|p| p.id == post_id)
             .unwrap()
             .state = PostState::Private;
+        Ok(())
+    }
+
+    async fn make_published(
+        &self,
+        _user: UserId,
+        _blog: &str,
+        post_id: &str,
+    ) -> Result<(), TumblrError> {
+        let mut state = self.0.lock().unwrap();
+        if state.gone.as_deref() == Some(post_id) {
+            return Err(TumblrError::Api {
+                status: 404,
+                message: "no such post".into(),
+            });
+        }
+        if state.publish_fails_with_budget {
+            return Err(TumblrError::BudgetExhausted {
+                retry_at: OffsetDateTime::now_utc() + time::Duration::minutes(30),
+                reason: "Hourly".into(),
+            });
+        }
+        state.publish_calls.push(post_id.to_string());
+        state
+            .posts
+            .iter_mut()
+            .find(|p| p.id == post_id)
+            .unwrap()
+            .state = PostState::Published;
         Ok(())
     }
 
@@ -937,4 +974,155 @@ async fn a_post_that_no_longer_exists_is_skipped_not_fatal(pool: PgPool) {
         .unwrap();
     assert_eq!(after.progress["skipped"], 1);
     assert_eq!(after.progress["changed"], 2);
+}
+
+// ---- undoing ----
+
+/// A finished live job that changed these posts, and a restore job queued for `pending`.
+async fn restore_job_for(
+    pool: &PgPool,
+    user: UserId,
+    logged: &[&str],
+    pending: &[&str],
+) -> (Uuid, Job) {
+    let original: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (user_id, kind, params, status) VALUES ($1, 'privatize_posts', $2, 'done') RETURNING id",
+    )
+    .bind(user)
+    .bind(json!({"blog": "b", "dry_run": false}))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let items: Vec<changed_items::ChangedItem> = logged
+        .iter()
+        .map(|id| changed_items::ChangedItem {
+            post_id: id.to_string(),
+            previous_state: "published".into(),
+        })
+        .collect();
+    changed_items::record(&mut conn, original, "b", &items)
+        .await
+        .unwrap();
+    let restore = match queue::enqueue_with_progress(
+        pool,
+        user,
+        JobKind::RestorePosts,
+        json!({"blog": "b", "undo_of": original}),
+        json!({"pending": pending, "pages": 0, "changed": 0, "would_change": 0}),
+    )
+    .await
+    .unwrap()
+    {
+        EnqueueResult::Created(job) => job,
+        EnqueueResult::AlreadyActive(_) => panic!("already active"),
+    };
+    (original, restore)
+}
+
+async fn restored_ids(pool: &PgPool, job: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT post_id FROM job_changed_items WHERE job_id = $1 AND restored_at IS NOT NULL ORDER BY post_id",
+    )
+    .bind(job)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn an_undo_job_publishes_its_posts_again_and_marks_them_restored(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            post("11", PostState::Private, false, "2020-01-01 00:00:00 GMT"),
+            post("22", PostState::Private, false, "2020-01-02 00:00:00 GMT"),
+            post("33", PostState::Private, false, "2020-01-03 00:00:00 GMT"),
+        ],
+        20,
+    );
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let (original, restore) =
+        restore_job_for(&pool, user, &["11", "22", "33"], &["11", "33"]).await;
+
+    let outcome = step(&pool, &runner, user, restore.id).await;
+
+    assert_eq!(outcome, StepOutcome::Done);
+    assert_eq!(api.publish_calls(), vec!["11", "33"]);
+    assert_eq!(api.state_of("11"), PostState::Published);
+    assert_eq!(
+        api.state_of("22"),
+        PostState::Private,
+        "unchecked posts stay private"
+    );
+    assert_eq!(restored_ids(&pool, original).await, vec!["11", "33"]);
+    assert!(
+        api.edit_calls().is_empty(),
+        "undo never makes anything private"
+    );
+}
+
+#[sqlx::test]
+async fn an_undo_step_does_at_most_25_edits_then_carries_on_next_step(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let ids: Vec<String> = (1..=30).map(|n| format!("{n}")).collect();
+    let api = FakeTumblr::with_posts(
+        ids.iter()
+            .map(|id| post(id, PostState::Private, false, "2020-01-01 00:00:00 GMT"))
+            .collect(),
+        50,
+    );
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (_, restore) = restore_job_for(&pool, user, &refs, &refs).await;
+
+    let first = step(&pool, &runner, user, restore.id).await;
+    let second = step(&pool, &runner, user, restore.id).await;
+
+    assert_eq!(first, StepOutcome::Continue);
+    assert_eq!(second, StepOutcome::Done);
+    assert_eq!(api.publish_calls().len(), 30);
+}
+
+#[sqlx::test]
+async fn an_undo_skips_a_post_that_has_been_deleted_and_still_finishes(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![
+            post("11", PostState::Private, false, "2020-01-01 00:00:00 GMT"),
+            post("22", PostState::Private, false, "2020-01-02 00:00:00 GMT"),
+        ],
+        20,
+    );
+    api.post_is_gone("11");
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let (original, restore) = restore_job_for(&pool, user, &["11", "22"], &["11", "22"]).await;
+
+    let outcome = step(&pool, &runner, user, restore.id).await;
+
+    assert_eq!(outcome, StepOutcome::Done);
+    assert_eq!(api.state_of("22"), PostState::Published);
+    assert_eq!(restored_ids(&pool, original).await, vec!["22"]);
+}
+
+#[sqlx::test]
+async fn an_undo_that_is_out_of_budget_waits_and_loses_nothing(pool: PgPool) {
+    let user = make_user(&pool).await;
+    let api = FakeTumblr::with_posts(
+        vec![post(
+            "11",
+            PostState::Private,
+            false,
+            "2020-01-01 00:00:00 GMT",
+        )],
+        20,
+    );
+    api.0.lock().unwrap().publish_fails_with_budget = true;
+    let runner = PrivatizeRunner::new(api.clone(), pool.clone());
+    let (original, restore) = restore_job_for(&pool, user, &["11"], &["11"]).await;
+
+    let outcome = step(&pool, &runner, user, restore.id).await;
+
+    assert!(matches!(outcome, StepOutcome::WaitUntil(_)), "{outcome:?}");
+    assert!(restored_ids(&pool, original).await.is_empty());
 }

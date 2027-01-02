@@ -391,6 +391,26 @@ async fn make_private_posts_state_private_form(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn make_published_posts_state_published_form(pool: PgPool) {
+    let tumblr = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/blog/alice.tumblr.com/post/edit"))
+        .and(header("authorization", "Bearer old-access"))
+        .and(body_string_contains("id=123"))
+        .and(body_string_contains("state=published"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"meta": {"status": 200}, "response": {"id": "123"}})),
+        )
+        .expect(1)
+        .mount(&tumblr)
+        .await;
+    let (client, user) = setup(pool, &tumblr, 3600).await;
+
+    client.make_published(user, "alice", "123").await.unwrap();
+}
+
+#[sqlx::test]
 async fn total_posts_reads_the_blogs_post_count(pool: PgPool) {
     let tumblr = MockServer::start().await;
     Mock::given(method("GET"))

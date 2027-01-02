@@ -21,12 +21,15 @@ pub(crate) use job_columns;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     PrivatizePosts,
+    /// Makes posts an earlier job changed public again (undo).
+    RestorePosts,
 }
 
 impl JobKind {
     pub fn as_str(self) -> &'static str {
         match self {
             JobKind::PrivatizePosts => "privatize_posts",
+            JobKind::RestorePosts => "restore_posts",
         }
     }
 }
@@ -36,6 +39,7 @@ impl FromStr for JobKind {
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
             "privatize_posts" => Ok(JobKind::PrivatizePosts),
+            "restore_posts" => Ok(JobKind::RestorePosts),
             other => Err(format!("unknown job kind {other:?}")),
         }
     }

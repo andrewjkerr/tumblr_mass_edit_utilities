@@ -178,6 +178,14 @@ pub trait TumblrApi: Send + Sync {
         post_id: &str,
     ) -> impl Future<Output = Result<(), TumblrError>> + Send;
 
+    /// Publish a post again (the undo of `make_private`).
+    fn make_published(
+        &self,
+        user: UserId,
+        blog: &str,
+        post_id: &str,
+    ) -> impl Future<Output = Result<(), TumblrError>> + Send;
+
     /// How many posts the blog has in total.
     fn total_posts(
         &self,
@@ -526,12 +534,34 @@ impl TumblrApi for HttpTumblr {
         blog: &str,
         post_id: &str,
     ) -> Result<(), TumblrError> {
-        // Tumblr's older "legacy" edit endpoint, which takes a simple form.
+        self.set_state(user, blog, post_id, "private").await
+    }
+
+    async fn make_published(
+        &self,
+        user: UserId,
+        blog: &str,
+        post_id: &str,
+    ) -> Result<(), TumblrError> {
+        self.set_state(user, blog, post_id, "published").await
+    }
+}
+
+impl HttpTumblr {
+    /// Change a post's state with Tumblr's older "legacy" edit endpoint, which takes a
+    /// simple form.
+    async fn set_state(
+        &self,
+        user: UserId,
+        blog: &str,
+        post_id: &str,
+        state: &str,
+    ) -> Result<(), TumblrError> {
         let url = api_url(
             &self.cfg,
             &format!("v2/blog/{}/post/edit", full_blog_name(blog)),
         )?;
-        let form = [("id", post_id), ("state", "private")];
+        let form = [("id", post_id), ("state", state)];
         let _ignored: serde_json::Value = self
             .request(user, |token| {
                 self.http

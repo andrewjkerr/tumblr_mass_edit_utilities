@@ -30,7 +30,14 @@ pub struct PrivatizeParams {
     pub dry_run: bool,
 }
 
-/// Runs one page of a PrivatizePosts job per step.
+/// What a RestorePosts (undo) job is told: the blog, and which job it is undoing.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RestoreParams {
+    pub blog: String,
+    pub undo_of: uuid::Uuid,
+}
+
+/// Runs one page of a PrivatizePosts job per step (or a batch of posts of an undo job).
 pub struct PrivatizeRunner<A: TumblrApi> {
     api: A,
     pool: PgPool,
@@ -138,9 +145,52 @@ impl<A: TumblrApi> PrivatizeRunner<A> {
     }
 }
 
+impl<A: TumblrApi> PrivatizeRunner<A> {
+    /// Undo: make the listed posts public again, one at a time, ticking each off in the
+    /// original job's log as it goes. Like a privatize step, at most [`STEP_EDIT_LIMIT`].
+    async fn restore_step(&self, job: &Job) -> anyhow::Result<StepOutcome> {
+        let params: RestoreParams = serde_json::from_value(job.params.clone())?;
+        let mut progress: Progress =
+            serde_json::from_value(job.progress.clone()).unwrap_or_default();
+        let mut edits_this_step = 0;
+        while let Some(post_id) = progress.pending.first().cloned() {
+            if edits_this_step >= STEP_EDIT_LIMIT {
+                return Ok(StepOutcome::Continue);
+            }
+            let restored = match self
+                .api
+                .make_published(job.user_id, &params.blog, &post_id)
+                .await
+            {
+                Ok(()) => true,
+                // Deleted since: nothing to restore.
+                Err(TumblrError::Api { status: 404, .. }) => false,
+                Err(error) => return Ok(StepOutcome::from(&error)),
+            };
+            progress.pending.remove(0);
+            if restored {
+                edits_this_step += 1;
+                progress.changed += 1;
+            } else {
+                progress.skipped += 1;
+            }
+            let mut tx = self.pool.begin().await?;
+            if restored {
+                changed_items::mark_restored(&mut tx, params.undo_of, &post_id).await?;
+            }
+            queue::save_progress(&mut tx, job.id, &serde_json::to_value(&progress)?).await?;
+            tx.commit().await?;
+        }
+        Ok(StepOutcome::Done)
+    }
+}
+
 impl<A: TumblrApi> JobKindRunner for PrivatizeRunner<A> {
     /// One step = one page of posts.
     async fn run_step(&self, job: &Job) -> anyhow::Result<StepOutcome> {
+        if job.kind == crate::db::jobs::JobKind::RestorePosts {
+            return self.restore_step(job).await;
+        }
         let params: PrivatizeParams = serde_json::from_value(job.params.clone())?;
         let mut progress: Progress =
             serde_json::from_value(job.progress.clone()).unwrap_or_default();

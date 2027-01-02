@@ -2,7 +2,7 @@
 {% block title %}Job{% endblock %}
 {% block banner %}{% include "reauth_banner.html" %}{% endblock %}
 {% block content %}
-<h1>Make posts private: {{ v.blog }}</h1>
+<h1>{% if v.is_restore %}Make posts public again{% else %}Make posts private{% endif %}: {{ v.blog }}</h1>
 {% include "progress.html" %}
 <p class="actions"><a href="/dashboard">Back to the dashboard</a></p>
 {% endblock %}

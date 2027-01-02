@@ -125,8 +125,19 @@ pub struct JobView {
     pub edits_enabled: bool,
     /// The dry run found too many posts to list.
     pub too_many: bool,
+    /// An undo job (makes posts public again).
+    pub is_restore: bool,
+    /// A finished live job with posts that can still be made public again.
+    pub can_undo: bool,
+    pub undo_posts: Vec<UndoPost>,
     /// For the buttons' forms.
     pub csrf: String,
+}
+
+/// One row of the undo list.
+pub struct UndoPost {
+    pub id: String,
+    pub url: String,
 }
 
 #[derive(Template)]
@@ -309,6 +320,23 @@ async fn job_view(
         Vec::new()
     };
     let mut view = view_of(&job, changed, reviewable, csrf);
+    if job.kind == JobKind::RestorePosts {
+        // An undo job logs nothing of its own: its count is in its progress.
+        view.changed = job.progress["changed"].as_i64().unwrap_or(0);
+    }
+    if can_undo_job(&job) {
+        let blog = &view.blog;
+        view.undo_posts = changed_items::unrestored(&state.pool, job.id)
+            .await
+            .map_err(|err| server_error("could not load the changed posts", err))?
+            .into_iter()
+            .map(|id| UndoPost {
+                url: format!("https://{blog}.tumblr.com/post/{id}"),
+                id,
+            })
+            .collect();
+        view.can_undo = !view.undo_posts.is_empty();
+    }
     view.posts = posts;
     view.edits_enabled = state.config.allow_edits;
     Ok(view)
@@ -346,6 +374,9 @@ fn view_of(job: &Job, changed: i64, reviewable: i64, csrf: String) -> JobView {
         posts: Vec::new(),
         edits_enabled: false,
         too_many: job.progress["review_capped"].as_bool().unwrap_or(false),
+        is_restore: job.kind == JobKind::RestorePosts,
+        can_undo: false,
+        undo_posts: Vec::new(),
         can_pause: matches!(job.status, JobStatus::Queued | JobStatus::Running),
         can_resume: job.status == JobStatus::Paused,
         can_cancel: !job.status.is_finished(),
@@ -602,6 +633,95 @@ fn status_label(status: JobStatus) -> &'static str {
     }
 }
 
+/// A live job that has stopped for good can be undone (while it still runs it is still
+/// changing things).
+fn can_undo_job(job: &Job) -> bool {
+    job.kind == JobKind::PrivatizePosts
+        && !job.params["dry_run"].as_bool().unwrap_or(false)
+        && job.status.is_finished()
+}
+
+/// Make the checked posts of a finished live job public again.
+pub async fn undo(
+    user: CurrentUser,
+    session: Session,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: String,
+) -> Response {
+    // Like the review form, the `post` field repeats, so the body is read by hand.
+    let mut csrf_token = String::new();
+    let mut checked = std::collections::HashSet::new();
+    for (key, value) in url::form_urlencoded::parse(body.as_bytes()) {
+        match key.as_ref() {
+            "csrf" => csrf_token = value.into_owned(),
+            "post" => {
+                checked.insert(value.into_owned());
+            }
+            _ => {}
+        }
+    }
+    if let Err(status) = csrf::verify(&session, &csrf_token).await {
+        return crate::web::pages::csrf_rejected(status);
+    }
+    let job = match jobs::find_for_user(&state.pool, user.id, id).await {
+        Ok(Some(job)) => job,
+        Ok(None) => return not_found(),
+        Err(err) => return server_error("could not load job", err),
+    };
+    if job.kind != JobKind::PrivatizePosts || job.params["dry_run"].as_bool().unwrap_or(false) {
+        return not_found();
+    }
+    if !job.status.is_finished() {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Job still going",
+            "Wait until it finishes, or cancel it, then undo.",
+        );
+    }
+    if !state.config.allow_edits {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Live edits are off",
+            "Undo changes posts on Tumblr, so it is off until the site owner turns live edits on.",
+        );
+    }
+    // Only posts this job changed and that are still private.
+    let chosen: Vec<String> = match changed_items::unrestored(&state.pool, job.id).await {
+        Ok(logged) => logged
+            .into_iter()
+            .filter(|post_id| checked.contains(post_id))
+            .collect(),
+        Err(err) => return server_error("could not load the changed posts", err),
+    };
+    if chosen.is_empty() {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "No posts selected",
+            "Check at least one post, then try again.",
+        );
+    }
+    let blog = job.params["blog"].as_str().unwrap_or_default().to_string();
+    let params = serde_json::json!({"blog": blog, "undo_of": job.id});
+    let progress = serde_json::json!({
+        "pending": chosen, "pages": 0, "changed": 0, "would_change": 0
+    });
+    match queue::enqueue_with_progress(
+        &state.pool,
+        user.id,
+        JobKind::RestorePosts,
+        params,
+        progress,
+    )
+    .await
+    {
+        Ok(EnqueueResult::Created(job)) | Ok(EnqueueResult::AlreadyActive(job)) => {
+            Redirect::to(&format!("/jobs/{}", job.id)).into_response()
+        }
+        Err(err) => server_error("could not start the undo", err),
+    }
+}
+
 /// Can the user look at this job's posts? A dry run that is going, or finished, with a list
 /// that is not cut short.
 pub fn can_review(job: &Job, reviewable: i64) -> bool {
@@ -650,9 +770,15 @@ pub fn summarize(job: &Job) -> JobSummary {
     JobSummary {
         id: job.id,
         blog: job.params["blog"].as_str().unwrap_or_default().to_string(),
-        kind_label: if dry_run { "Dry run" } else { "Live run" },
+        kind_label: match (job.kind, dry_run) {
+            (JobKind::RestorePosts, _) => "Undo",
+            (_, true) => "Dry run",
+            (_, false) => "Live run",
+        },
         status_label: status_label(job.status).to_string(),
-        result: if dry_run {
+        result: if job.kind == JobKind::RestorePosts {
+            format!("{} restored", posts(number("changed")))
+        } else if dry_run {
             format!("{} found", posts(number("would_change")))
         } else {
             format!("{} changed", posts(number("changed")))

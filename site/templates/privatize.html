@@ -9,7 +9,7 @@
 {% if let Some(job_id) = active_job %}
 <p class="banner">You already have a job in progress. <a href="/jobs/{{ job_id }}">View it</a></p>
 {% endif %}
-<p class="banner"><strong>Posts become private on Tumblr.</strong> There is no undo yet, but every change is logged.</p>
+<p class="banner"><strong>Posts become private on Tumblr.</strong></p>
 <p>Only published posts change. Pinned posts, drafts, queued posts and anything from 2007 or earlier are skipped.</p>
 {% if let Some(total) = total_posts %}
 <p>This blog has <strong>{{ total }}</strong> posts.</p>

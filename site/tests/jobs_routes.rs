@@ -457,7 +457,8 @@ async fn estimate_page_shows_post_count_a_labelled_estimate_and_the_warning(pool
     let html = body_string(response).await;
     assert!(html.contains("4321"), "{html}");
     assert!(html.contains("Estimated time"), "{html}");
-    assert!(html.contains("There is no undo"));
+    assert!(html.contains("Posts become private"), "{html}");
+    assert!(!html.contains("no undo"), "{html}");
     assert!(html.contains(r#"action="/jobs""#));
 }
 
@@ -1122,4 +1123,227 @@ async fn a_blog_name_mismatch_says_what_to_type_and_that_nothing_started(pool: P
     assert!(html.contains("Nothing was started"), "{html}");
     assert!(html.contains("Type alice-blog exactly"), "{html}");
     assert_eq!(job_count(&pool).await, 0);
+}
+
+// ---- undoing a live job ----
+
+/// A live job that changed these posts (and logged them), in the given status.
+async fn live_job_that_changed(pool: &PgPool, user: Uuid, status: &str, ids: &[&str]) -> Uuid {
+    let job: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (user_id, kind, params, status, progress)
+         VALUES ($1, 'privatize_posts', $2, $3, '{\"pages\": 1}') RETURNING id",
+    )
+    .bind(user)
+    .bind(json!({"blog": "alice-blog", "dry_run": false}))
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for id in ids {
+        sqlx::query(
+            "INSERT INTO job_changed_items (job_id, blog, post_id, previous_state)
+             VALUES ($1, 'alice-blog', $2, 'published')",
+        )
+        .bind(job)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    job
+}
+
+async fn newest_restore_job(pool: &PgPool) -> Option<(serde_json::Value, serde_json::Value)> {
+    sqlx::query_as::<_, (serde_json::Value, serde_json::Value)>(
+        "SELECT params, progress FROM jobs WHERE kind = 'restore_posts' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn a_finished_live_job_lists_what_it_changed_with_an_undo_form(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let live = live_job_that_changed(&pool, alice, "done", &["11", "22"]).await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html =
+        body_string(send(&app, get_req(&format!("/jobs/{live}"), Some(&cookie))).await).await;
+
+    for id in ["11", "22"] {
+        assert!(
+            html.contains(&format!(r#"name="post" value="{id}" checked"#)),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!("https://alice-blog.tumblr.com/post/{id}")),
+            "{html}"
+        );
+    }
+    assert!(
+        html.contains(&format!(r#"action="/jobs/{live}/undo""#)),
+        "{html}"
+    );
+    assert!(html.contains("Undo selected"), "{html}");
+}
+
+#[sqlx::test]
+async fn a_live_job_that_is_still_going_offers_no_undo(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let live = live_job_that_changed(&pool, alice, "running", &["11"]).await;
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html =
+        body_string(send(&app, get_req(&format!("/jobs/{live}"), Some(&cookie))).await).await;
+
+    assert!(!html.contains("/undo"), "{html}");
+}
+
+#[sqlx::test]
+async fn posts_already_restored_are_not_offered_again(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let live = live_job_that_changed(&pool, alice, "done", &["11", "22"]).await;
+    sqlx::query("UPDATE job_changed_items SET restored_at = now() WHERE post_id = '11'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html =
+        body_string(send(&app, get_req(&format!("/jobs/{live}"), Some(&cookie))).await).await;
+
+    assert!(!html.contains(r#"value="11""#), "{html}");
+    assert!(html.contains(r#"value="22""#), "{html}");
+}
+
+#[sqlx::test]
+async fn submitting_undo_starts_a_restore_job_for_exactly_the_checked_posts(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let live = live_job_that_changed(&pool, alice, "done", &["11", "22", "33"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    let response = send(
+        &app,
+        post_form(
+            &format!("/jobs/{live}/undo"),
+            &cookie,
+            form(&[
+                ("csrf", &csrf),
+                ("post", "11"),
+                ("post", "33"),
+                ("post", "999"),
+            ]),
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let (params, progress) = newest_restore_job(&pool).await.expect("a restore job");
+    assert_eq!(params["blog"], "alice-blog");
+    assert_eq!(params["undo_of"], live.to_string());
+    assert_eq!(progress["pending"], json!(["11", "33"]));
+}
+
+#[sqlx::test]
+async fn undo_with_nothing_checked_bad_csrf_or_edits_off_starts_nothing(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let live = live_job_that_changed(&pool, alice, "done", &["11"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, alice).await;
+    let csrf = csrf_for(&app, &cookie).await;
+    let url = format!("/jobs/{live}/undo");
+
+    let none = send(&app, post_form(&url, &cookie, form(&[("csrf", &csrf)]))).await;
+    let stale = send(
+        &app,
+        post_form(&url, &cookie, form(&[("csrf", "stale"), ("post", "11")])),
+    )
+    .await;
+    assert_eq!(none.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(stale.status(), StatusCode::FORBIDDEN);
+
+    let config = test_config_with(&[("ALLOW_EDITS", "false")]);
+    let extra = Router::new().route("/test/login/{id}", get(test_login));
+    let off = web::build(
+        web::routes().merge(extra),
+        test_state_with(pool.clone(), config),
+    );
+    let cookie = login_cookie(&off, alice).await;
+    let csrf = csrf_for(&off, &cookie).await;
+    let response = send(
+        &off,
+        post_form(&url, &cookie, form(&[("csrf", &csrf), ("post", "11")])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(newest_restore_job(&pool).await.is_none());
+}
+
+#[sqlx::test]
+async fn someone_elses_job_and_unfinished_or_dry_jobs_cannot_be_undone(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let bob = make_user(&pool, "bob", "bob-blog").await;
+    let theirs = live_job_that_changed(&pool, alice, "done", &["11"]).await;
+    let running = live_job_that_changed(&pool, bob, "running", &["22"]).await;
+    let app = app(pool.clone(), None);
+    let cookie = login_cookie(&app, bob).await;
+    let csrf = csrf_for(&app, &cookie).await;
+
+    let not_mine = send(
+        &app,
+        post_form(
+            &format!("/jobs/{theirs}/undo"),
+            &cookie,
+            form(&[("csrf", &csrf), ("post", "11")]),
+        ),
+    )
+    .await;
+    let unfinished = send(
+        &app,
+        post_form(
+            &format!("/jobs/{running}/undo"),
+            &cookie,
+            form(&[("csrf", &csrf), ("post", "22")]),
+        ),
+    )
+    .await;
+
+    assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unfinished.status(), StatusCode::BAD_REQUEST);
+    assert!(newest_restore_job(&pool).await.is_none());
+}
+
+#[sqlx::test]
+async fn a_restore_job_page_says_restored_and_offers_no_undo(pool: PgPool) {
+    let alice = make_user(&pool, "alice", "alice-blog").await;
+    let restore: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (user_id, kind, params, status, progress)
+         VALUES ($1, 'restore_posts', $2, 'done', '{\"changed\": 2}') RETURNING id",
+    )
+    .bind(alice)
+    .bind(json!({"blog": "alice-blog", "undo_of": Uuid::new_v4()}))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let app = app(pool, None);
+    let cookie = login_cookie(&app, alice).await;
+
+    let html =
+        body_string(send(&app, get_req(&format!("/jobs/{restore}"), Some(&cookie))).await).await;
+    let list = body_string(send(&app, get_req("/jobs", Some(&cookie))).await).await;
+
+    assert!(html.contains("Posts made public again"), "{html}");
+    assert!(
+        html.contains("Make posts public again: alice-blog"),
+        "{html}"
+    );
+    assert!(!html.contains("/undo"), "{html}");
+    assert!(list.contains("Undo"), "{list}");
+    assert!(list.contains("2 posts restored"), "{list}");
 }

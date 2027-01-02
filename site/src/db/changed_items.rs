@@ -38,6 +38,33 @@ pub async fn record(
     Ok(())
 }
 
+/// The posts a job changed that have not been made public again yet, oldest change first.
+pub async fn unrestored(pool: &PgPool, job_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT post_id FROM job_changed_items
+         WHERE job_id = $1 AND restored_at IS NULL ORDER BY changed_at, post_id",
+    )
+    .bind(job_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Note that an undo made this post public again.
+pub async fn mark_restored(
+    conn: &mut PgConnection,
+    job_id: Uuid,
+    post_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE job_changed_items SET restored_at = now() WHERE job_id = $1 AND post_id = $2",
+    )
+    .bind(job_id)
+    .bind(post_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn count(pool: &PgPool, job_id: Uuid) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar("SELECT count(*) FROM job_changed_items WHERE job_id = $1")
         .bind(job_id)
